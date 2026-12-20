@@ -750,6 +750,8 @@ const App: React.FC = () => {
   // The weekly line is a member's own week, so guests never get a dot for it
   const isMemberMode = !!userMode?.userId && userMode.userId !== 'explorer_guest' && !userMode.isAnonymous;
   const letterUnread = isMemberMode && letterSeenWeek !== thisWeek;
+  // A member who came back to the landing page (the logo) is welcomed back in, not asked to log in
+  const landingMember = isMemberMode;
   const period = getThemePeriod();
   const extra = getNaturalistExtra(dailyTheme?.id);
 
@@ -886,20 +888,22 @@ const App: React.FC = () => {
                 <div className="mt-6 md:mt-8 flex flex-wrap items-center gap-x-6 gap-y-4">
                   <button
                     type="button"
-                    onClick={enterApp}
+                    onClick={landingMember ? () => handleNavigationRequest(AppView.COMMUNITY) : enterApp}
                     className="group inline-flex items-center gap-3 rounded-full bg-white text-stone-900 pl-6 pr-5 py-3.5 text-base font-semibold shadow-[0_10px_30px_-12px_rgba(0,0,0,0.6)] transition-transform duration-200 hover:-translate-y-px active:translate-y-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"
                   >
-                    Explore the wild
+                    {landingMember ? 'Back to the wild' : 'Explore the wild'}
                     <Glyph name="forward" size={20} className="text-theme-deep transition-transform duration-200 group-hover:translate-x-0.5" />
                   </button>
-                  {/* Returning members sign in here, without passing through guest mode */}
-                  <button
-                    type="button"
-                    onClick={() => setAuthModal({ signUp: false })}
-                    className="text-sm font-medium text-white hover:text-white underline decoration-white/50 hover:decoration-white underline-offset-[6px] min-h-[44px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white/80 rounded"
-                  >
-                    Log in
-                  </button>
+                  {/* Returning members sign in here, without passing through guest mode: a real button, easy to find */}
+                  {!landingMember && (
+                    <button
+                      type="button"
+                      onClick={() => setAuthModal({ signUp: false })}
+                      className="inline-flex items-center rounded-full border border-white/80 text-white px-6 py-3.5 text-base font-semibold hover:bg-white/10 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"
+                    >
+                      Log in
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={openNaturalist}
@@ -1019,7 +1023,7 @@ const App: React.FC = () => {
                   onViewProfile={(uid) => handleNavigationRequest(AppView.USER_PROFILE, { userId: uid })}
                   activeDraftsCount={activeDraftsCount}
                   onViewDrafts={() => setCurrentView(AppView.DRAFTS)}
-                  onLogoClick={scrollFeedToTop}
+                  onLogoClick={() => handleNavigationRequest(AppView.LANDING)}
                   onRequireAccount={requireAccount}
                   dailyTheme={dailyTheme}
                   onOpenNaturalist={openNaturalist}

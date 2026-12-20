@@ -1840,7 +1840,7 @@ const Community: React.FC<CommunityProps> = ({
                     <button
                         type="button"
                         onClick={() => onLogoClick?.()}
-                        aria-label={isJournalOnly ? 'Scroll to top of journal' : 'NatureGram, back to the top'}
+                        aria-label={isJournalOnly ? 'Scroll to top of journal' : 'NatureGram home'}
                         className="text-left transition-opacity hover:opacity-80 rounded-lg"
                     >
                         {isJournalOnly ? (
