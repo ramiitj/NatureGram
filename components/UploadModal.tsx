@@ -423,10 +423,7 @@ const UploadModal: React.FC<UploadModalProps> = ({
         {/* Header */}
         <div className="px-6 sm:px-8 pt-6 sm:pt-8 pb-2 flex items-start justify-between gap-4 shrink-0">
           <div className="min-w-0 flex-1">
-            <h2 id="upload-title" className="ng-title">Bring in from your camera roll</h2>
-            <p className="ng-small mt-2">
-              Photos, or sound and video clips up to 30 seconds. Up to 5 at a time.
-            </p>
+            <h2 id="upload-title" className="ng-title">Add from camera roll</h2>
           </div>
           <button
             onClick={close}
@@ -460,7 +457,7 @@ const UploadModal: React.FC<UploadModalProps> = ({
                 </span>
                 <span className="block font-display italic text-[20px] text-stone-900 mb-1">Choose photos, videos or sounds</span>
                 <span className="block ng-small max-w-xs mx-auto">
-                  Or drag them here. Your guide, an AI, names what it can, or you can name them yourself.
+                  Up to 5. Clips up to 30 seconds.
                 </span>
               </label>
             </div>
@@ -521,7 +518,7 @@ const UploadModal: React.FC<UploadModalProps> = ({
                           {takenLine(item) || (item.type === 'image' ? 'Photo' : item.type === 'video' ? 'Video' : 'Sound')}
                           {item.duration !== undefined && ` · ${item.duration} s`}
                         </p>
-                        {item.tooLarge && <p className="ng-caption text-amber-900">Too large for your guide to look at. You can name it yourself.</p>}
+                        {item.tooLarge && <p className="ng-caption text-amber-900">Too large for your guide. You can name it yourself.</p>}
                       </div>
                     </div>
 
@@ -551,20 +548,11 @@ const UploadModal: React.FC<UploadModalProps> = ({
         {/* Footer */}
         <div className="px-6 sm:px-8 py-5 border-t border-stone-200/80 shrink-0 space-y-3">
           {guideBlocked && <p className="ng-small text-stone-700" role="status">{guideBlocked}</p>}
-          {!guideBlocked && items.length > 0 && items.every(i => i.tooLarge) && (
-            <p className="ng-small text-stone-700" role="status">{items.length === 1 ? 'This file is' : 'These files are'} too large for your guide to look at. You can still add them and name them yourself.</p>
-          )}
           <div className="flex flex-col-reverse sm:flex-row sm:items-center gap-3">
-            <button
-              onClick={close}
-              className="ng-link-quiet min-h-[44px] sm:mr-auto"
-            >
-              Cancel
-            </button>
             <button
               disabled={items.length === 0 || isProcessing}
               onClick={() => handleProcess(false)}
-              className="ng-button-quiet"
+              className="ng-button-quiet sm:mr-auto"
             >
               Name it myself
             </button>

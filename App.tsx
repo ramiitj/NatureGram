@@ -1290,9 +1290,9 @@ const LensChooser: React.FC<{ onClose: () => void; onPick: (how: 'observation' |
   let last = 'observation';
   try { last = localStorage.getItem(MODE_PREF_KEY) === 'conversation' ? 'conversation' : 'observation'; } catch { /* storage blocked */ }
   const options: { how: 'observation' | 'conversation' | 'roll'; glyph: GlyphName; title: string; body: string }[] = [
-    { how: 'observation', glyph: 'eye', title: 'Look and capture', body: 'Point at anything alive and tap to capture. Your guide names what you found afterwards. Free.' },
-    { how: 'conversation', glyph: 'mic', title: 'Talk with your guide', body: 'Your guide, an AI, sees and hears with you and answers out loud. Uses your live minutes.' },
-    { how: 'roll', glyph: 'gallery', title: 'Bring in from your camera roll', body: 'Photos, clips or sounds you have already taken.' },
+    { how: 'observation', glyph: 'eye', title: 'Look and capture', body: 'Capture now, named afterwards. Free.' },
+    { how: 'conversation', glyph: 'mic', title: 'Talk with your guide', body: 'It answers out loud. Uses live minutes.' },
+    { how: 'roll', glyph: 'gallery', title: 'Add from camera roll', body: 'Photos, clips or sounds you took.' },
   ];
   return (
     <div className="fixed inset-0 z-[150] flex items-end sm:items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="lens-choice-title">

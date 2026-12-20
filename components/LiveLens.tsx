@@ -1699,7 +1699,7 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
                                   className="w-full flex items-center gap-3 px-3 min-h-[48px] rounded-lg text-left text-[15px] text-white hover:bg-white/10"
                               >
                                   <Glyph name="plate" size={20} />
-                                  <span className="flex-1">Bring in from your camera roll</span>
+                                  <span className="flex-1">Add from camera roll</span>
                               </button>
                           </div>
                       </>
@@ -1830,7 +1830,7 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
               </div>
               {sessionError.action === 'roll' && (
                   <button onClick={() => { setSessionError(null); openCameraRoll(); }} className="ng-button-light mt-6">
-                      <Glyph name="plate" size={20} />Bring in from your camera roll
+                      <Glyph name="plate" size={20} />Add from camera roll
                   </button>
               )}
           </div>

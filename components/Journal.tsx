@@ -111,7 +111,7 @@ const Journal: React.FC<JournalProps> = ({
       )}
       {onImportFromRoll && (
         <button type="button" onClick={onImportFromRoll} className="ng-link-quiet mt-4 min-h-[44px]">
-          Bring in from your camera roll
+          Add from camera roll
         </button>
       )}
     </div>
