@@ -21,7 +21,6 @@ import BrandMark from './BrandMark';
 import { isInstalled, openInstallCard } from '../services/install';
 import { getThemePeriod } from '../constants/naturalistExtras';
 import { resolvePoster } from './PlayableVideo';
-import FirstHint from './FirstHint';
 import { themeAccent } from './ShareSheet';
 import { challengeStamps } from '../services/stamps';
 import GuardianCare from './GuardianCare';
@@ -673,7 +672,6 @@ const UserProfile: React.FC<UserProfileProps> = ({ userId, currentUserId, isAnon
       </header>
 
       <main className="flex-1 overflow-y-auto no-scrollbar pb-24">
-        {isOwnProfile && <FirstHint id="field-page-2" text="This is your public field page: what you've shared, your species and what you've kept. Settings (top right) has privacy, notifications and Log out." />}
         <section className="ng-page pt-6 pb-6 max-w-4xl">
           <div className="flex items-center gap-5">
             <button onClick={() => isOwnProfile && setSheet('edit')} disabled={!isOwnProfile} aria-label={isOwnProfile ? 'Change your photo' : undefined} className="shrink-0 rounded-full">

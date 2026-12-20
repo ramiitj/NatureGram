@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Community from './Community';
 import FieldNotebook, { JournalHeader, JournalView, firstSightingMs } from './FieldNotebook';
-import FirstHint from './FirstHint';
 import Glyph from './Glyph';
 import { PressingLoader } from './SkeletonPost';
 import { SpecimenPlate } from './SpecimenPlate';
@@ -134,7 +133,6 @@ const Journal: React.FC<JournalProps> = ({
         onQuery={setQuery}
         onTitleClick={onLogoClick}
       />
-      <FirstHint id="journal-views" text="All your sightings, shared or just for you. Pages, Species and Places are three ways into the same ones." />
 
       {view === 'pages' && (
         <FieldNotebook

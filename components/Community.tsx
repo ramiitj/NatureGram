@@ -24,12 +24,11 @@ import { watchTeen } from '../services/guardian';
 import { getShareUrl } from '../utils';
 import ReportSheet, { ReportTarget } from './ReportSheet';
 import BrandMark from './BrandMark';
-import FirstHint from './FirstHint';
 import { PlateStamp } from './SpecimenPlate';
 import { groupOf, seasonOf, GROUP_GLYPH, LifeGroup, toMs, namesOf, reconciledStats } from '../services/lifeList';
 import { speciesPath } from '../services/speciesSlug';
 import AuthModal from './AuthModal';
-import { WonderIcon, WonderBurst, wonderLabel, fieldMoment, observedBehaviour, insightBeyond, SoundScape } from './Wonder';
+import { WonderIcon, WonderBurst, wonderLabel, observedBehaviour, insightBeyond, SoundScape } from './Wonder';
 import { hapticFeedback } from '../utils';
 
 /** Tags worth showing a reader: not the app's own (#fieldguide, #naturegram) and not the species name already in the title. */
@@ -689,8 +688,6 @@ const Community: React.FC<CommunityProps> = ({
   }, []);
   /** Kinds of life present in what's loaded, so the chip row never offers an empty choice */
   const groupsPresent = React.useMemo(() => new Set(posts.map(p => groupOf(p))), [posts]);
-  // Re-read the hour each time the feed mounts; no need to tick live.
-  const moment = React.useMemo(() => fieldMoment(), []);
   const [challenge, setChallenge] = useState<{ explorers: number; mine: boolean; capped: boolean } | null>(null);
   useEffect(() => {
       if (isJournalOnly || !themeExtra.challengeTag) return;
@@ -1853,12 +1850,7 @@ const Community: React.FC<CommunityProps> = ({
                             </h1>
                         )}
                     </button>
-                    {!isJournalOnly && (
-                        <p className="text-sm leading-[1.5] text-stone-500 mt-2 flex items-center gap-2">
-                            <Glyph name={moment.icon} size={16} className="text-stone-400" />
-                            <span>{moment.name}: {moment.hint}</span>
-                        </p>
-                    )}
+
                 </div>
 
                 <div className="flex items-start gap-0.5 -mr-2 shrink-0">
@@ -1953,7 +1945,7 @@ const Community: React.FC<CommunityProps> = ({
                 >
                     <span className="ng-rule mt-[14px] shrink-0" aria-hidden="true" />
                     <span className="flex-1 min-w-0 ng-measure">
-                        <span className="block font-display italic text-[20px] leading-[1.35] text-stone-900 text-pretty">{themeExtra.challenge}</span>
+                        <span className="block font-display italic text-[17px] leading-[1.4] text-stone-900 line-clamp-2">{themeExtra.challenge}</span>
                         <span className="block ng-caption mt-1.5">
                             {[`${dailyTheme.naturalist}'s challenge`, `${themePeriod.daysRemaining} ${themePeriod.daysRemaining === 1 ? 'day' : 'days'} left`, challenge?.mine ? 'you answered' : challenge?.explorers ? `${challenge.capped ? '60+' : challenge.explorers} answered` : null].filter(Boolean).join(' · ')}
                         </span>
@@ -2128,7 +2120,6 @@ const Community: React.FC<CommunityProps> = ({
                 </div>
             ) : (
                 <>
-                    {!isJournalOnly && <FirstHint id="wild" text="Scroll for today's sightings. Tap one to open it." className="!mx-0 !mt-0 mb-6" />}
                     <FeedGrid posts={displayPosts} onPostClick={handlePostClick} hideCounts={hideCounts} label={isJournalOnly ? 'Your sightings' : feedMode === 'following' ? 'Sightings from explorers you follow' : "Today's sightings"} />
                 </>
             )}

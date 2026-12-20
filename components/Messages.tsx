@@ -9,7 +9,6 @@ import { namesOf } from '../services/lifeList';
 import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
 import { db } from '../firebaseConfig';
 import Glyph from './Glyph';
-import FirstHint from './FirstHint';
 
 const IGNORE = /^(unknown|nature|unidentified|observation|captured|uploaded|sighting)/i;
 
@@ -137,7 +136,6 @@ const Messages: React.FC<Props> = ({ initialConversationId, onBack, onViewProfil
         <button onClick={() => setNewChat(true)} aria-label="Write a letter" className="ng-icon-button -mr-2"><Glyph name="feather" size={24} /></button>
       </header>
       <div className="flex-1 overflow-y-auto overscroll-contain">
-        <FirstHint id="letters" text="Letters are slow notes between explorers. Ask about a find, or plan a walk." />
         {convos === null ? (
           <p className="text-center font-display italic text-stone-500 py-16" role="status">Opening your letters…</p>
         ) : convos.length === 0 ? (

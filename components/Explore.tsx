@@ -9,7 +9,6 @@ import { regionOf, seasonFor } from './Wonder';
 import { track } from '../services/analytics';
 import { getNaturalistExtra, getThemePeriod } from '../constants/naturalistExtras';
 import { CommunityPost } from '../types';
-import FirstHint from './FirstHint';
 
 /**
  * Explore: the community's collection laid out like a naturalist's cabinet rather than a feed.
@@ -147,7 +146,6 @@ const Explore: React.FC<ExploreProps> = ({ onOpenPost, onOpenProfile, onBack, ba
       </header>
 
       <div className="max-w-6xl mx-auto ng-page pt-6 space-y-12 md:space-y-16 ng-rise">
-        <FirstHint id="explore" text="Wander by place, by kind of life, or by season." className="!mx-0" />
         <section aria-label="Search">
           <SearchPanel
             inputId="explore-search"

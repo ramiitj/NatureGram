@@ -447,7 +447,6 @@ const Reels: React.FC<Props> = ({ currentUserMode, onOpenPost, onRequireAccount,
               {firstEnd
                 ? <p className="font-display italic text-[28px] md:text-[40px] leading-[1.15] mt-6 max-w-md text-balance">That's {when}'s moments.<br />Go and listen outside.</p>
                 : <p className="font-display italic text-[28px] md:text-[40px] leading-[1.15] mt-6 max-w-md text-balance">{moreToWatch ? 'A good place to pause.' : "That's every moment for now."}<br />The real ones are outside.</p>}
-              <p className="ng-dark-caption mt-4 max-w-xs">{moment.name}: {moment.hint}.</p>
               <div className="mt-10 flex flex-col sm:flex-row items-center gap-x-6 gap-y-4">
                 <button onClick={watchAgain} className="ng-button-light">Watch again</button>
                 {moreToWatch && (
