@@ -104,7 +104,6 @@ const Journal: React.FC<JournalProps> = ({
     <div className="ng-empty py-20">
       <Glyph name="rings" size={40} strokeWidth={1.2} className="ng-empty-glyph" />
       <h3 className="ng-empty-title text-[28px] leading-[1.2] not-italic">Your journal starts outside</h3>
-      <p className="ng-empty-body text-base">Each outing becomes a page here, dated, placed and in your own words.</p>
       {onOpenLens && (
         <button type="button" onClick={onOpenLens} className="ng-button-primary mt-8">
           <Glyph name="lens" size={20} className="ng-arrow" />Open the Lens

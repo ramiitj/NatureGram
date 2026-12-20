@@ -636,11 +636,10 @@ const UserProfile: React.FC<UserProfileProps> = ({ userId, currentUserId, isAnon
             <div className="py-3 text-center"><dd className="text-2xl font-display text-stone-400 tabular">0</dd><dt className="text-xs text-stone-500">species</dt></div>
             <div className="py-3 text-center"><dd className="text-2xl font-display text-stone-400 tabular">0</dd><dt className="text-xs text-stone-500">sightings</dt></div>
           </dl>
-          <p className="ng-body mt-8">Your life list and journal will live here.</p>
-          <button onClick={() => onRequireAccount?.('Create a free account to keep your journal and life list.')} className="ng-button-primary group mt-6 w-full">Create my field page<Glyph name="forward" size={20} className="ng-arrow transition-transform group-hover:translate-x-0.5" /></button>
-          <button onClick={() => onLogIn?.()} className="ng-button-quiet mt-3 w-full">I already have an account: Log in</button>
+          <button onClick={() => onRequireAccount?.('Create a free account to keep your journal and life list.')} className="ng-button-primary group mt-6 w-full">Create account<Glyph name="forward" size={20} className="ng-arrow transition-transform group-hover:translate-x-0.5" /></button>
+          <button onClick={() => onLogIn?.()} className="ng-button-quiet mt-3 w-full">Log in</button>
           <div className="mt-8 pt-5 border-t border-stone-200/80 flex flex-col -mx-3">
-            {onAbout && <button onClick={onAbout} className="ng-menu-item min-h-[52px]"><BrandMark size={20} /><span className="flex-1 text-left">About NatureGram<span className="block ng-caption">What it is, who makes it, how to reach us</span></span></button>}
+            {onAbout && <button onClick={onAbout} className="ng-menu-item min-h-[52px]"><BrandMark size={20} /><span className="flex-1 text-left">About NatureGram</span></button>}
             <button onClick={() => setSheet('words')} className="ng-menu-item min-h-[52px]"><Glyph name="help" size={20} className="text-stone-500" />What the words mean</button>
             <a href="/privacy.html" target="_blank" rel="noopener" className="ng-menu-item min-h-[52px]"><Glyph name="shield" size={20} className="text-stone-500" />Privacy policy</a>
             <button onClick={() => onSignOut()} className="ng-menu-item min-h-[52px]"><Glyph name="signOut" size={20} className="text-stone-500" />Leave guest mode</button>
@@ -877,9 +876,8 @@ const UserProfile: React.FC<UserProfileProps> = ({ userId, currentUserId, isAnon
             <button onClick={() => setSheet('edit')} className="ng-menu-item min-h-[52px]"><Glyph name="edit" size={20} className="text-stone-500" />Edit field page</button>
             <button onClick={() => { setSheet(null); onSignOut(); }} className="ng-menu-item min-h-[52px]"><Glyph name="signOut" size={20} className="text-stone-500" />Log out</button>
 
-            <p className="ng-label px-3 pt-5 pb-1">Your guide and your feed</p>
+            <p className="ng-label px-3 pt-5 pb-1">Your feed</p>
             <button onClick={() => { setSheet(null); setPersonaOpen(true); }} className="ng-menu-item min-h-[52px]"><Glyph name="guide" size={20} className="text-stone-500" /><span className="flex-1">What makes you stop and look<span className="block ng-caption">{profile?.naturalistPersona?.archetype || 'Personalise your feed and guide'}</span></span></button>
-            <p className="px-3 py-2 ng-small text-stone-600">Your guide is an AI. It can be wrong, so check what matters before you rely on a name.</p>
 
             <p className="ng-label px-3 pt-5 pb-1">Notifications</p>
             {pushSupported() && <PushToggle onToast={showToast} />}
@@ -891,7 +889,6 @@ const UserProfile: React.FC<UserProfileProps> = ({ userId, currentUserId, isAnon
             <p className="ng-label px-3 pt-5 pb-1">Your data</p>
             <button onClick={downloadData} className="ng-menu-item min-h-[52px]"><Glyph name="download" size={20} className="text-stone-500" />Download my data</button>
             {!!profile?.guardianOf?.length && currentUserId && <GuardianCare uids={profile.guardianOf} me={currentUserId} onToast={showToast} />}
-            <button onClick={() => setSheet('delete')} className="ng-menu-item ng-menu-item-danger min-h-[52px]"><Glyph name="trash" size={20} className="text-stone-500" />Delete account</button>
 
             <p className="ng-label px-3 pt-5 pb-1">Help</p>
             {onRetakeTour && (
@@ -900,7 +897,7 @@ const UserProfile: React.FC<UserProfileProps> = ({ userId, currentUserId, isAnon
             <button onClick={() => setSheet('words')} className="ng-menu-item min-h-[52px]"><Glyph name="help" size={20} className="text-stone-500" />What the words mean</button>
             {!isInstalled() && <button onClick={() => { setSheet(null); openInstallCard(); }} className="ng-menu-item min-h-[52px]"><Glyph name="plus" size={20} className="text-stone-500" />Add NatureGram to your home screen</button>}
             {onAbout && (
-              <button onClick={() => { setSheet(null); onAbout(); }} className="ng-menu-item min-h-[52px]"><BrandMark size={20} /><span className="flex-1 text-left">About NatureGram<span className="block ng-caption">What it is, who makes it, how to reach us</span></span></button>
+              <button onClick={() => { setSheet(null); onAbout(); }} className="ng-menu-item min-h-[52px]"><BrandMark size={20} /><span className="flex-1 text-left">About NatureGram</span></button>
             )}
             <a href="/privacy.html" target="_blank" rel="noopener" className="ng-menu-item min-h-[52px]"><Glyph name="shield" size={20} className="text-stone-500" />Privacy policy</a>
             <a href="/terms.html" target="_blank" rel="noopener" className="ng-menu-item min-h-[52px]"><Glyph name="lines" size={20} className="text-stone-500" />Terms & community guidelines</a>
@@ -908,6 +905,10 @@ const UserProfile: React.FC<UserProfileProps> = ({ userId, currentUserId, isAnon
               <p className="ng-label px-3 pt-5 pb-1">Admin</p>
               <button onClick={() => { setSheet(null); onAdminConsole(); }} className="ng-menu-item min-h-[52px]"><Glyph name="seal" size={20} className="text-stone-500" />Admin console</button>
             </>)}
+            {/* Set apart at the very end, so it is never tapped by mistake */}
+            <div className="mt-6 pt-3 border-t border-stone-200/80">
+              <button onClick={() => setSheet('delete')} className="ng-menu-item ng-menu-item-danger min-h-[52px]"><Glyph name="trash" size={20} className="text-stone-500" />Delete account</button>
+            </div>
           </nav>
         </Sheet>
       )}

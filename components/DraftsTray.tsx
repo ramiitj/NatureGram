@@ -46,8 +46,7 @@ const DraftsTray: React.FC<DraftsTrayProps> = ({ userId, onResume, onBack }) => 
       </div>
       <div className="mt-2 mb-8 max-w-2xl">
         <div>
-          <h1 className="ng-title">Unfinished</h1>
-          <p className="ng-small mt-1.5">Outings you started writing up. Only you can see these.</p>
+          <h1 className="ng-title flex items-center gap-3">Unfinished<Glyph name="lock" size={20} className="text-stone-400" /><span className="sr-only">, only you can see these</span></h1>
         </div>
       </div>
 
@@ -57,7 +56,6 @@ const DraftsTray: React.FC<DraftsTrayProps> = ({ userId, onResume, onBack }) => 
         <div className="ng-empty">
           <Glyph name="satchel" size={40} strokeWidth={1.2} className="ng-empty-glyph" />
           <p className="ng-empty-title">Nothing left unfinished</p>
-          <p className="ng-empty-body">Tap "Save draft" while reviewing captures to finish the sighting later.</p>
         </div>
       ) : (
         <ul className="max-w-2xl border-t border-stone-200/80" role="list">
