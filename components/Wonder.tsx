@@ -168,6 +168,17 @@ export const insightBeyond = (raw?: string | null, behaviour?: string | null): s
 };
 
 /**
+ * Eco-logic: one telling of what the sighting is doing and why. The behaviour line leads; the guide's
+ * note adds only the sentences that say something new. Returns paragraphs (empty when there is nothing).
+ */
+export const ecoLogic = (behaviour?: string | null, insight?: string | null): string[] => {
+  const b = (behaviour || '').trim();
+  const rest = insightBeyond(insight, b);
+  if (b) return [b, ...rest];
+  return plainText(insight).split(/\n+/).map(x => x.trim()).filter(Boolean);
+};
+
+/**
  * A picture for a sound: soft bars that breathe while the recording plays and rest when it stops.
  * Used for sound sightings with no photo and for video files that carry only audio.
  */

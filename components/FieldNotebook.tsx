@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import Glyph from './Glyph';
 import { PressingLoader } from './SkeletonPost';
-import { observedBehaviour } from './Wonder';
+import { observedBehaviour, insightBeyond } from './Wonder';
 import { seasonOf, groupOf, GROUP_GLYPH } from '../services/lifeList';
 import type { CommunityPost, ExpeditionDraft } from '../types';
 
@@ -125,12 +125,14 @@ const toEntry = (p: CommunityPost): Entry => {
     ? items.map(it => ({ thumb: it.thumbnailUrl || it.imageUrl || it.associatedImageUrls?.[0], mediaType: it.mediaType, label: speciesOf(it.labels) }))
     : [{ thumb: p.thumbSmallUrl || p.thumbnailUrl || p.imageUrl, mediaType: p.mediaType, label: speciesOf(p.labels) }];
   const behaviour = observedBehaviour(p.behavior);
+  const own = (p.caption || '').trim();
   return {
     post: p,
     ms: postMs(p),
     species: speciesOf(p.labels) || p.title || '',
-    words: (p.caption || '').trim() || (items && items.length > 1 ? (p.description || '').trim() : '') || behaviour || '',
-    guide: firstSentence(p.aiInsight || items?.[0]?.aiInsight),
+    words: own || behaviour || '',
+    // The guide's line never repeats what is already written above it
+    guide: firstSentence((own ? [p.aiInsight || items?.[0]?.aiInsight || ''] : insightBeyond(p.aiInsight || items?.[0]?.aiInsight, behaviour)).join(' ')),
     place: p.showLocation === false ? undefined : ((p.locationArea || items?.[0]?.locationArea || '').trim() || undefined),
     isPrivate: p.isPublic !== true,
     captures,

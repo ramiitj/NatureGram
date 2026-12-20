@@ -3,7 +3,7 @@ import { PressingLoader } from './SkeletonPost';
 import PlayableVideo, { PlayableAudio } from './PlayableVideo';
 import { CommunityPost, UserMode } from '../types.ts';
 import { FirebaseService } from '../services/firebaseService.ts';
-import { observedBehaviour, insightBeyond } from './Wonder';
+import { observedBehaviour, ecoLogic } from './Wonder';
 import { isFungiPost, FungiWarning } from './AiBadge';
 import { getThemePeriod, getNaturalistExtra } from '../constants/naturalistExtras';
 import { speciesOf, publicArea } from './ShareSheet';
@@ -111,8 +111,7 @@ const SharedPostView: React.FC<SharedPostViewProps> = ({ postId, onGoToApp, onOp
   const alsoSeen = itemLabels.slice(1).filter(l => l !== scientific);
   const behaviour = observedBehaviour(currentItem.behavior ?? post.behavior);
   const insightRaw: string = currentItem.aiInsight || post.aiInsight || '';
-  const beyond = insightRaw ? insightBeyond(insightRaw, behaviour) : [];
-  const insight = beyond.length ? beyond : insightRaw.split(/\n+/).filter(Boolean);
+  const eco = ecoLogic(behaviour, insightRaw);
   const area = publicArea({ ...post, locationArea: currentItem.locationArea || post.locationArea, showLocation: currentItem.showLocation ?? post.showLocation });
   const words = (post.caption || '').trim() || ((post.items?.length || 0) > 1 ? '' : (post.description || '').trim());
   const explorer = post.userName || 'An explorer';
@@ -245,7 +244,6 @@ const SharedPostView: React.FC<SharedPostViewProps> = ({ postId, onGoToApp, onOp
                  <header>
                      <h1 className={`ng-title ${hasSpecies ? 'italic' : ''}`}>{species}</h1>
                      {scientific && <p className="font-display italic text-base text-stone-500 mt-1">{scientific}</p>}
-                     {behaviour && <p className="ng-body ng-justify mt-3">{behaviour}</p>}
                      {alsoSeen.length > 0 && <p className="ng-small mt-2">Also in view: <span className="italic">{alsoSeen.join(', ')}</span></p>}
                      <p className="ng-caption mt-4">{[explorer, area ? `near ${area}` : '', when].filter(Boolean).join(' · ')}</p>
                  </header>
@@ -259,17 +257,19 @@ const SharedPostView: React.FC<SharedPostViewProps> = ({ postId, onGoToApp, onOp
                      </figure>
                  )}
 
-                 {insight.length > 0 && (
-                     <section aria-labelledby="why-it-does-this">
-                         <h2 id="why-it-does-this" className="ng-subtitle mb-3 flex items-center gap-3"><span className="ng-rule" aria-hidden="true" />Why it does this</h2>
+                 {(eco.length > 0 || tags.length > 0) && (
+                     <section aria-labelledby="eco-logic">
+                         <h2 id="eco-logic" className="ng-subtitle mb-3 flex items-center gap-3"><span className="ng-rule" aria-hidden="true" />Eco-logic</h2>
                          <div className="space-y-3">
-                             {insight.map((para, i) => <p key={i} className="font-display text-[18px] text-stone-800 leading-[1.6] ng-justify">{para}</p>)}
+                             {eco.map((para, i) => <p key={i} className="font-display text-[18px] text-stone-800 leading-[1.6] ng-justify">{para}</p>)}
                          </div>
+                         {tags.length > 0 && <p className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-sm text-stone-600">{tags.map(t => <span key={t}>#{t}</span>)}</p>}
+                         {hasSpecies && (
+                             <a href={`https://en.wikipedia.org/wiki/Special:Search?search=${encodeURIComponent(scientific || species)}`} target="_blank" rel="noopener noreferrer" className="mt-2 ng-link-quiet min-h-[44px] inline-flex items-center gap-1.5">
+                                 More about {species} on Wikipedia<Glyph name="external" size={16} />
+                             </a>
+                         )}
                      </section>
-                 )}
-
-                 {tags.length > 0 && (
-                     <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-stone-600">{tags.map(t => <span key={t}>#{t}</span>)}</p>
                  )}
              </article>
 
