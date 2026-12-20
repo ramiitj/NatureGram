@@ -8,7 +8,7 @@ import { FirebaseService, getMyAllowance } from '../services/firebaseService.ts'
 import { track } from '../services/analytics';
 import { getDailyTheme as getDailyThemeConst } from '../constants/naturalists';
 import { getNaturalistExtra } from '../constants/naturalistExtras';
-import { coarsenCoordinate, canCleanImage, UNCLEANABLE_IMAGE_MESSAGE, prepareMediaFile, MEDIA_ACCEPT } from '../utils';
+import { coarsenCoordinate, canCleanImage, UNCLEANABLE_IMAGE_MESSAGE, prepareMediaFile, MEDIA_ACCEPT, plainText } from '../utils';
 import { GenAiService, tooLargeToAnalyse } from '../services/genAiService.ts';
 import { useBackToClose } from '../services/overlayStack';
 import { RateLimitService } from '../services/rateLimitService.ts';
@@ -1720,7 +1720,7 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
                   ? <p className="font-display italic text-base text-white/70">Nothing said yet. Point the camera at something alive.</p>
                   : chatHistory.filter(m => m.role !== 'system' && m.text).map(m => (
                       <p key={m.id} className={`text-sm leading-relaxed ${m.role === 'user' ? 'text-white/70 text-right' : 'text-white'}`}>
-                          <span className="block text-xs font-medium text-white/55 mb-1">{m.role === 'user' ? 'You' : 'Your guide'}</span>{m.text}
+                          <span className="block text-xs font-medium text-white/55 mb-1">{m.role === 'user' ? 'You' : 'Your guide'}</span>{m.role === 'user' ? m.text : plainText(m.text)}
                       </p>
                   ))}
           </div>

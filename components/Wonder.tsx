@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import type { GlyphName } from './Glyph.tsx';
+import { plainText } from '../utils';
 
 /**
  * NatureGram's appreciation gesture. Explorers don't "like" a sighting, they marvel at it.
@@ -128,7 +129,7 @@ export const observedBehaviour = (b?: string | null): string | null => {
  * Keep only the whole sentences; if there is no whole sentence, end at the last whole word with an ellipsis.
  */
 export const wholeSentences = (b?: string | null): string => {
-  const t = (b || '').trim();
+  const t = plainText(b);
   if (!/(\.\.\.|…)$/.test(t)) return t;
   const body = t.replace(/(\.\.\.|…)$/, '').trimEnd();
   const lastStop = Math.max(body.lastIndexOf('. '), body.lastIndexOf('! '), body.lastIndexOf('? '));
@@ -150,7 +151,8 @@ const normWords = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').tri
  * The behaviour note, minus sentences that only repeat the behaviour line already shown above it,
  * so the second telling always adds something new. Returns paragraphs.
  */
-export const insightBeyond = (insight?: string | null, behaviour?: string | null): string[] => {
+export const insightBeyond = (raw?: string | null, behaviour?: string | null): string[] => {
+  const insight = plainText(raw);
   if (!insight) return [];
   const seen = normWords(behaviour || '');
   const repeats = (sentence: string) => {

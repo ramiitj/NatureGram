@@ -1,5 +1,5 @@
 
-import { openExternal, timeAgo, likeTotal, looksLikeSpam } from '../utils';
+import { openExternal, timeAgo, likeTotal, looksLikeSpam, plainText } from '../utils';
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import PlayableVideo, { PlayableAudio, resolvePoster, resolvePlayableVideo } from './PlayableVideo';
 import { FirebaseService, peekFirstTiles, releaseFirstTiles } from '../services/firebaseService';
@@ -2351,7 +2351,7 @@ const Community: React.FC<CommunityProps> = ({
                                     </div>
                                     <div className="px-6 pt-2 pb-6 md:px-8 flex-1 overflow-y-auto hidden-scrollbar flex flex-col space-y-8">
                                         {activePost.curatorNote && (
-                                            <p className="ng-small flex gap-3"><Glyph name="guide" size={16} className="text-stone-400 mt-1 shrink-0" /><span><span className="font-medium text-stone-800">Why you're seeing this:</span> {activePost.curatorNote}</span></p>
+                                            <p className="ng-small flex gap-3"><Glyph name="guide" size={16} className="text-stone-400 mt-1 shrink-0" /><span><span className="font-medium text-stone-800">Why you're seeing this:</span> {plainText(activePost.curatorNote)}</span></p>
                                         )}
                                         {(() => {
                                             const species = currentItem.labels?.[0];
@@ -2359,7 +2359,7 @@ const Community: React.FC<CommunityProps> = ({
                                             const names = namesOf({ ...currentItem, aiIdentifications: (currentItem as any).aiIdentifications || (activePost as any).aiIdentifications });
                                             const behaviour = observedBehaviour(currentItem.behavior);
                                             const alsoSeen = (currentItem.labels || []).slice(1).filter(l => !names.latin || l.trim().toLowerCase() !== names.latin.toLowerCase());
-                                            const insight = currentItem.aiInsight ? (insightBeyond(currentItem.aiInsight, behaviour).length ? insightBeyond(currentItem.aiInsight, behaviour) : currentItem.aiInsight.split(/\n+/).filter(Boolean)) : [];
+                                            const insight = currentItem.aiInsight ? (insightBeyond(currentItem.aiInsight, behaviour).length ? insightBeyond(currentItem.aiInsight, behaviour) : plainText(currentItem.aiInsight).split(/\n+/).filter(Boolean)) : [];
                                             return (
                                                 <>
                                                     <div>
@@ -2398,7 +2398,7 @@ const Community: React.FC<CommunityProps> = ({
                                                     )}
 
                                                     {(activePost.items?.length || 0) > 1 && activePost.description && (
-                                                        <p className="ng-body">{activePost.description}</p>
+                                                        <p className="ng-body">{plainText(activePost.description)}</p>
                                                     )}
                                                 </>
                                             );
