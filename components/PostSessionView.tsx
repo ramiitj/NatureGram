@@ -940,7 +940,7 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
                                               value={aiInsight}
                                               onChange={(e) => editInsight(e.target.value)}
                                               placeholder="What it was doing, and why"
-                                              className={`ng-field w-full p-4 font-display leading-[1.6] resize-none h-36 ${lookingNow && aiInsight === PROCESSING ? 'opacity-60' : ''}`}
+                                              className={`ng-field ng-justify w-full p-4 font-display leading-[1.6] resize-none h-36 ${lookingNow && aiInsight === PROCESSING ? 'opacity-60' : ''}`}
                                           />
                                           {lookingNow && aiInsight === PROCESSING && (
                                               <div className="absolute inset-0 flex items-center justify-center rounded-lg pointer-events-none" role="status">

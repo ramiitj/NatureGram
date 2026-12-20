@@ -21,7 +21,7 @@ const KindChips: React.FC<{
   if (!kinds.length) return null;
   const chip = (on: boolean) => `ng-chip ${on ? 'ng-chip-on' : ''}`;
   return (
-    <div role="group" aria-label={label} className={`overflow-x-auto no-scrollbar flex items-center gap-2 py-1 -mx-6 px-6 md:-mx-12 md:px-12 ${className}`}>
+    <div role="group" aria-label={label} className={`flex flex-wrap items-center gap-2 py-1 ${className}`}>
       {withAll && (
         <button type="button" aria-pressed={selected === null} onClick={() => onSelect(null)} className={chip(selected === null)}>All</button>
       )}

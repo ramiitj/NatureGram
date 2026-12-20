@@ -534,7 +534,7 @@ const WhyItDoes: React.FC<{ paragraphs: string[] }> = ({ paragraphs }) => {
     const [open, setOpen] = useState(false);
     const sentences = paragraphs.join(' ').split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean);
     const long = sentences.length > 2;
-    const cls = 'ng-quote not-italic text-[18px] leading-[1.6] ng-measure';
+    const cls = 'ng-quote not-italic text-[18px] leading-[1.6] ng-measure ng-justify';
     return (
         <div className="space-y-3">
             {!long || open
@@ -880,16 +880,25 @@ const Community: React.FC<CommunityProps> = ({
   const swipeTouchStartX = useRef(0);
   const swipeTouchStartY = useRef(0);
 
+  const swipeTouchStartT = useRef(0);
+  const swipeArmed = useRef(false);
+
+  // Moving to the next or previous sighting by swiping happens only on the picture itself, and only
+  // for a clearly sideways, quick swipe: reading and scrolling the words never jumps to another post
   const handleSwipeTouchStart = (e: React.TouchEvent) => {
+    swipeArmed.current = !!(e.target as HTMLElement).closest?.('[data-swipe-area]');
     swipeTouchStartX.current = e.touches[0].clientX;
     swipeTouchStartY.current = e.touches[0].clientY;
+    swipeTouchStartT.current = Date.now();
   };
 
   const handleSwipeTouchEnd = (e: React.TouchEvent) => {
+    if (!swipeArmed.current) return;
+    swipeArmed.current = false;
     const diffX = e.changedTouches[0].clientX - swipeTouchStartX.current;
     const diffY = e.changedTouches[0].clientY - swipeTouchStartY.current;
 
-    if (Math.abs(diffX) > 60 && Math.abs(diffY) < 50) {
+    if (Math.abs(diffX) > 80 && Math.abs(diffX) > Math.abs(diffY) * 2.5 && Date.now() - swipeTouchStartT.current < 700) {
       const hasMultipleItems = activePost && activePost.items && activePost.items.length > 1;
       if (diffX < 0) {
         // Swiped Left - try to go to next item or next post
@@ -2210,6 +2219,7 @@ const Community: React.FC<CommunityProps> = ({
                         return (
                             <>
                                 <div
+                                    data-swipe-area
                                     className="flex-1 min-h-0 bg-[#f3efe7] flex flex-col justify-center relative group/media overflow-hidden"
                                     onClick={(e) => { if ((e.target as HTMLElement).closest('button,video,audio')) return; handleDoubleTap(e, activePost); }}
                                     onContextMenu={(e) => { if (activePost.userId !== currentUserMode.userId) e.preventDefault(); }}
@@ -2384,7 +2394,7 @@ const Community: React.FC<CommunityProps> = ({
                                                             )
                                                         ) : <h2 className="ng-title italic text-stone-700">Unnamed sighting</h2>}
                                                         <Provenance item={currentItem} post={activePost} agree={agreeCount} />
-                                                        {behaviour && <p className="ng-body mt-3">{behaviour}</p>}
+                                                        {behaviour && <p className="ng-body ng-justify mt-3">{behaviour}</p>}
                                                         {alsoSeen.length > 0 && (
                                                             <p className="ng-small mt-2">Also in view: {alsoSeen.map((l, i) => (
                                                                 <React.Fragment key={l}>{i > 0 && ', '}<button onClick={() => handleSpeciesClick(l, currentItem.locationArea)} className="italic text-stone-900 hover:underline">{l}</button></React.Fragment>
@@ -2410,7 +2420,7 @@ const Community: React.FC<CommunityProps> = ({
                                                     )}
 
                                                     {(activePost.items?.length || 0) > 1 && activePost.description && (
-                                                        <p className="ng-body">{plainText(activePost.description)}</p>
+                                                        <p className="ng-body ng-justify">{plainText(activePost.description)}</p>
                                                     )}
                                                 </>
                                             );

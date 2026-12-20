@@ -77,6 +77,9 @@
   .ng-quote { @apply font-display italic text-[20px] leading-[1.45] text-stone-800; }
   .ng-wordmark { @apply font-display italic text-xl md:text-2xl tracking-tight text-stone-900; }
   .ng-measure { max-width: 65ch; }
+  /* The guide's descriptions: justified to both edges on every screen. Hyphenation (html lang="en")
+     keeps the gaps between words even on a narrow phone; a lone short last line stays left. */
+  .ng-justify { text-align: justify; text-align-last: left; hyphens: auto; -webkit-hyphens: auto; hyphenate-limit-chars: 6 3 2; overflow-wrap: break-word; }
   /* The landing's kicker: a fine rule in the fortnight's colour, then a quiet line of Inter */
   .ng-kicker { @apply flex items-center gap-3 text-sm leading-[1.4] text-stone-600; }
   .ng-kicker::before { content: ''; @apply block w-8 h-px bg-theme-accent shrink-0; }
@@ -245,3 +248,9 @@
 @media (prefers-reduced-motion: reduce) {
   .press-leaf path { animation: none !important; stroke-dashoffset: 0; opacity: 0.8; }
 }
+
+/* A pane that scrolls up and down never scrolls sideways too. (In CSS, overflow-y:auto quietly turns
+   overflow-x to auto, so one wide child, such as a long word or a wide row, made the whole pane drift
+   sideways under a finger.) Rows meant to scroll sideways set overflow-x-auto themselves. */
+.overflow-y-auto:not(.overflow-x-auto) { overflow-x: hidden; }
+#main-scroll { overflow-x: hidden; overscroll-behavior-x: none; }

@@ -245,7 +245,7 @@ const SharedPostView: React.FC<SharedPostViewProps> = ({ postId, onGoToApp, onOp
                  <header>
                      <h1 className={`ng-title ${hasSpecies ? 'italic' : ''}`}>{species}</h1>
                      {scientific && <p className="font-display italic text-base text-stone-500 mt-1">{scientific}</p>}
-                     {behaviour && <p className="ng-body mt-3">{behaviour}</p>}
+                     {behaviour && <p className="ng-body ng-justify mt-3">{behaviour}</p>}
                      {alsoSeen.length > 0 && <p className="ng-small mt-2">Also in view: <span className="italic">{alsoSeen.join(', ')}</span></p>}
                      <p className="ng-caption mt-4">{[explorer, area ? `near ${area}` : '', when].filter(Boolean).join(' · ')}</p>
                  </header>
@@ -263,7 +263,7 @@ const SharedPostView: React.FC<SharedPostViewProps> = ({ postId, onGoToApp, onOp
                      <section aria-labelledby="why-it-does-this">
                          <h2 id="why-it-does-this" className="ng-subtitle mb-3 flex items-center gap-3"><span className="ng-rule" aria-hidden="true" />Why it does this</h2>
                          <div className="space-y-3">
-                             {insight.map((para, i) => <p key={i} className="font-display text-[18px] text-stone-800 leading-[1.6]">{para}</p>)}
+                             {insight.map((para, i) => <p key={i} className="font-display text-[18px] text-stone-800 leading-[1.6] ng-justify">{para}</p>)}
                          </div>
                      </section>
                  )}
