@@ -130,7 +130,7 @@ export const SightingTag: React.FC<{ card: SightingCard; reduceMotion: boolean; 
               <p className="text-sm text-white/75 mb-0.5"><span className="sr-only">Your guide, an AI: </span>{confidenceLead(card.confidence)}</p>
               <p className="ng-dark-title">{card.name}</p>
               {card.scientific && <p className="font-display italic text-base text-white/70 mt-0.5">{card.scientific}</p>}
-              {card.line && <p className="ng-dark-caption text-white/85 mt-2">{card.line}</p>}
+              {card.line && <p className="ng-dark-caption text-white/85 mt-2 ng-justify">{card.line}</p>}
               {card.safety && (
                   <p className="mt-3 flex gap-2 text-sm leading-snug text-red-100 border-l-2 border-red-300 pl-3">
                       <Glyph name="alert" size={16} className="shrink-0 mt-0.5 text-red-300" />

@@ -121,7 +121,7 @@ export const fieldMoment = (d: Date = new Date(), region: Region = regionOf()): 
 export const observedBehaviour = (b?: string | null): string | null => {
   const t = wholeSentences(b);
   // Placeholders saved when nobody described the sighting say nothing, so they aren't shown
-  if (!t || /^(observation|(captured|uploaded|recorded)\s+(photo|media|video|audio|sound))\.?$/i.test(t)) return null;
+  if (!t || /^(observation|(captured|uploaded|recorded)\s+(photo|media|video|audio|sound)(\s+(snippet|clip|recording|capture))?)\.?$/i.test(t)) return null;
   return t;
 };
 
