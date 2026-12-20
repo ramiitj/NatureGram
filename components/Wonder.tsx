@@ -120,7 +120,8 @@ export const fieldMoment = (d: Date = new Date(), region: Region = regionOf()): 
 /** Capture placeholders ("Captured photo.", "Uploaded media.") aren't observations; don't show them as if they were. */
 export const observedBehaviour = (b?: string | null): string | null => {
   const t = wholeSentences(b);
-  if (!t || /^(captured|uploaded|recorded)\s+(photo|media|video|audio|sound)\.?$/i.test(t)) return null;
+  // Placeholders saved when nobody described the sighting say nothing, so they aren't shown
+  if (!t || /^(observation|(captured|uploaded|recorded)\s+(photo|media|video|audio|sound))\.?$/i.test(t)) return null;
   return t;
 };
 

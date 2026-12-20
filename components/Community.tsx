@@ -992,6 +992,8 @@ const Community: React.FC<CommunityProps> = ({
   }, [loadMore]);
 
   const [isEditing, setIsEditing] = useState(false);
+  // The owner of an unnamed sighting names it in place
+  const [naming, setNaming] = useState<string | null>(null);
   const [localFlipH, setLocalFlipH] = useState(false);
   const [localFlipV, setLocalFlipV] = useState(false);
   const [fetchedPostId, setFetchedPostId] = useState<string | null>(null);
@@ -2361,6 +2363,25 @@ const Community: React.FC<CommunityProps> = ({
                                                             </button>
                                                         ) : activePost.title && !PLACEHOLDER_NAME.test(activePost.title) ? (
                                                             <h2 className="ng-title">{activePost.title}</h2>
+                                                        ) : isPostOwner && (activePost.items?.length || 0) <= 1 ? (
+                                                            naming === null ? (
+                                                                <button type="button" onClick={() => setNaming('')} className="ng-title italic text-stone-700 underline decoration-theme-accent/60 underline-offset-[6px] text-left">Name this sighting</button>
+                                                            ) : (
+                                                                <form className="flex gap-2 items-center" onSubmit={async (e) => {
+                                                                    e.preventDefault();
+                                                                    const name = naming.trim().slice(0, 80);
+                                                                    if (!name) return;
+                                                                    try {
+                                                                        await FirebaseService.updatePost(activePost.id, { labels: [name], title: name } as any);
+                                                                        setActivePost(p => p ? { ...p, labels: [name], title: name } : p);
+                                                                        setNaming(null);
+                                                                    } catch { showToast("Couldn't save the name. Try again."); }
+                                                                }}>
+                                                                    <label htmlFor={`name-${activePost.id}`} className="sr-only">Name of what you saw</label>
+                                                                    <input id={`name-${activePost.id}`} autoFocus value={naming} onChange={e => setNaming(e.target.value)} placeholder="e.g. Indian peafowl" className="ng-field flex-1 min-h-[48px] px-3.5" />
+                                                                    <button type="submit" className="ng-button-primary min-h-[48px] px-5">Save</button>
+                                                                </form>
+                                                            )
                                                         ) : <h2 className="ng-title italic text-stone-700">Unnamed sighting</h2>}
                                                         <Provenance item={currentItem} post={activePost} agree={agreeCount} />
                                                         {behaviour && <p className="ng-body mt-3">{behaviour}</p>}
