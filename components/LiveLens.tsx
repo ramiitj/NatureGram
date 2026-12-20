@@ -8,7 +8,7 @@ import { FirebaseService, getMyAllowance } from '../services/firebaseService.ts'
 import { track } from '../services/analytics';
 import { getDailyTheme as getDailyThemeConst } from '../constants/naturalists';
 import { getNaturalistExtra } from '../constants/naturalistExtras';
-import { coarsenCoordinate, canCleanImage, UNCLEANABLE_IMAGE_MESSAGE, prepareMediaFile, MEDIA_ACCEPT } from '../utils';
+import { coarsenCoordinate, canCleanImage, UNCLEANABLE_IMAGE_MESSAGE, prepareMediaFile, MEDIA_ACCEPT, plainText } from '../utils';
 import { GenAiService, tooLargeToAnalyse } from '../services/genAiService.ts';
 import { useBackToClose } from '../services/overlayStack';
 import { RateLimitService } from '../services/rateLimitService.ts';
@@ -1699,7 +1699,7 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
                                   className="w-full flex items-center gap-3 px-3 min-h-[48px] rounded-lg text-left text-[15px] text-white hover:bg-white/10"
                               >
                                   <Glyph name="plate" size={20} />
-                                  <span className="flex-1">Bring in from your camera roll</span>
+                                  <span className="flex-1">Add from camera roll</span>
                               </button>
                           </div>
                       </>
@@ -1720,7 +1720,7 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
                   ? <p className="font-display italic text-base text-white/70">Nothing said yet. Point the camera at something alive.</p>
                   : chatHistory.filter(m => m.role !== 'system' && m.text).map(m => (
                       <p key={m.id} className={`text-sm leading-relaxed ${m.role === 'user' ? 'text-white/70 text-right' : 'text-white'}`}>
-                          <span className="block text-xs font-medium text-white/55 mb-1">{m.role === 'user' ? 'You' : 'Your guide'}</span>{m.text}
+                          <span className="block text-xs font-medium text-white/55 mb-1">{m.role === 'user' ? 'You' : 'Your guide'}</span>{m.role === 'user' ? m.text : plainText(m.text)}
                       </p>
                   ))}
           </div>
@@ -1830,7 +1830,7 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
               </div>
               {sessionError.action === 'roll' && (
                   <button onClick={() => { setSessionError(null); openCameraRoll(); }} className="ng-button-light mt-6">
-                      <Glyph name="plate" size={20} />Bring in from your camera roll
+                      <Glyph name="plate" size={20} />Add from camera roll
                   </button>
               )}
           </div>

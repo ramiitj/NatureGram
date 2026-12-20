@@ -118,8 +118,10 @@ const AuthAction: React.FC<Props> = ({ url, onDone, onSignIn }) => {
     <div className="fixed inset-0 z-[150] overflow-y-auto bg-day-bg text-stone-800">
       <div className="min-h-full flex flex-col items-center justify-center px-6 py-8 sm:py-14 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))]">
         <header className={`w-full ${stage.k === 'verified' ? 'max-w-[920px]' : 'max-w-[640px]'} flex items-center gap-2.5 mb-8 sm:mb-12`}>
-          <BrandMark size={24} />
-          <span className="ng-wordmark">NatureGram</span>
+          <a href="/" className="inline-flex items-center gap-2.5 rounded-lg" aria-label="NatureGram home">
+            <BrandMark size={24} />
+            <span className="ng-wordmark">NatureGram</span>
+          </a>
         </header>
 
         <main className={`w-full ${stage.k === 'verified' ? 'max-w-[920px]' : 'max-w-[640px]'} ng-rise`}>

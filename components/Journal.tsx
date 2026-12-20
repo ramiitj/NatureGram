@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Community from './Community';
 import FieldNotebook, { JournalHeader, JournalView, firstSightingMs } from './FieldNotebook';
-import FirstHint from './FirstHint';
 import Glyph from './Glyph';
 import { PressingLoader } from './SkeletonPost';
 import { SpecimenPlate } from './SpecimenPlate';
@@ -105,7 +104,6 @@ const Journal: React.FC<JournalProps> = ({
     <div className="ng-empty py-20">
       <Glyph name="rings" size={40} strokeWidth={1.2} className="ng-empty-glyph" />
       <h3 className="ng-empty-title text-[28px] leading-[1.2] not-italic">Your journal starts outside</h3>
-      <p className="ng-empty-body text-base">Each outing becomes a page here, dated, placed and in your own words.</p>
       {onOpenLens && (
         <button type="button" onClick={onOpenLens} className="ng-button-primary mt-8">
           <Glyph name="lens" size={20} className="ng-arrow" />Open the Lens
@@ -113,7 +111,7 @@ const Journal: React.FC<JournalProps> = ({
       )}
       {onImportFromRoll && (
         <button type="button" onClick={onImportFromRoll} className="ng-link-quiet mt-4 min-h-[44px]">
-          Bring in from your camera roll
+          Add from camera roll
         </button>
       )}
     </div>
@@ -134,7 +132,6 @@ const Journal: React.FC<JournalProps> = ({
         onQuery={setQuery}
         onTitleClick={onLogoClick}
       />
-      <FirstHint id="journal-views" text="All your sightings, shared or just for you. Pages, Species and Places are three ways into the same ones." />
 
       {view === 'pages' && (
         <FieldNotebook

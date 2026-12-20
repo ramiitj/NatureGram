@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useBackToClose } from '../services/overlayStack';
 import { FirebaseService } from '../services/firebaseService';
 import { track } from '../services/analytics';
-import Glyph, { GlyphName } from './Glyph';
+import Glyph from './Glyph';
 import SpecimenPlate from './SpecimenPlate';
 import { getDailyTheme } from '../constants/naturalists';
 import { adultFromOf, requestGuardian, shareGuardianLink, RequestSent } from '../services/guardian';
@@ -165,13 +165,12 @@ const AuthModal: React.FC<AuthModalProps> = ({ onClose, onSuccess, inline, initi
   const teenStep = mode === 'signup' && !blocked && step !== 'form';
   const title = blocked ? 'Not quite yet'
     : teenStep ? (step === 'guardian' ? 'A grown-up\'s OK' : 'Your field page is ready')
-    : mode === 'signup' ? (isGuest ? 'Keep what you\'ve found' : 'Start your field page')
-    : mode === 'login' ? 'Welcome back to the field' : 'Reset your password';
+    : mode === 'signup' ? 'Create account'
+    : mode === 'login' ? 'Log in' : 'Reset password';
   // The reason was written for the mode we opened in ("Create an account to comment"), so it isn't repeated after switching
   const subtitle = blocked ? '' : teenStep ? (step === 'guardian' ? 'One more step, because you\'re under 18.' : 'It stays private until your grown-up says yes.') : (reason && mode === initialMode ? reason : '') || (
-    mode === 'signup' ? 'Free, and yours to keep.'
-    : mode === 'login' ? 'Your sightings, life list and letters are just where you left them.' : 'Tell us your email and we\'ll send a link to choose a new password.');
-  const headGlyph: GlyphName = blocked ? 'feather' : teenStep ? (step === 'guardian' ? 'stamp' : 'letter') : mode === 'reset' ? 'key' : mode === 'login' ? 'compass' : 'notebook';
+    mode === 'signup' ? (isGuest ? 'What you found as a guest comes with you.' : '')
+    : mode === 'login' ? '' : 'We\'ll email you a link to choose a new one.');
   // The threshold panel: what you're joining (sign-up), or who keeps the notebook this fortnight (log in)
   const wide = !inline && !blocked && mode !== 'reset';
 
@@ -205,7 +204,6 @@ const AuthModal: React.FC<AuthModalProps> = ({ onClose, onSuccess, inline, initi
           </ul>
         </div>
       )}
-      {mode === 'signup' && isGuest && <p className="ng-small">Everything you've found as a guest comes with you.</p>}
     </aside>
   ) : null;
 
@@ -220,24 +218,7 @@ const AuthModal: React.FC<AuthModalProps> = ({ onClose, onSuccess, inline, initi
       <div className={wide ? 'md:flex md:bg-[#fbf7ef] md:border-r md:border-[#e8dfcd] md:p-10' : ''}>
         <div className={wide ? 'md:flex-1 md:flex md:flex-col' : ''}>
           <header className={`${inline ? 'px-1 pt-1' : 'px-6 pt-6 pr-14'} ${wide ? 'md:p-0' : ''}`}>
-            <Glyph name={headGlyph} size={24} className="text-stone-500 mb-4" />
             <h2 id="auth-title" className="ng-title">{title}</h2>
-            {(mode === 'signup' || mode === 'login') && !blocked && !teenStep && (
-              <div role="tablist" aria-label="Sign up or log in" className="mt-4 flex gap-6 text-sm">
-                {([['signup', 'Start my field page'], ['login', 'Log in']] as const).map(([m, label]) => (
-                  <button
-                    key={m}
-                    type="button"
-                    role="tab"
-                    aria-selected={mode === m}
-                    onClick={() => mode !== m && switchMode(m)}
-                    className={`ng-tab text-sm ${mode === m ? 'ng-tab-on' : ''}`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            )}
             {subtitle && <p className="ng-small text-[15px] mt-3">{subtitle}</p>}
           </header>
           {threshold}
@@ -335,20 +316,19 @@ const AuthModal: React.FC<AuthModalProps> = ({ onClose, onSuccess, inline, initi
 
             {!teenStep && mode === 'signup' && (
               <fieldset>
-                <legend className={labelClass}>Month and year you were born</legend>
+                <legend className={labelClass}>Month and year you were born <span className="font-normal text-stone-500">(not stored)</span></legend>
                 <div className="flex gap-2">
                   <label htmlFor="auth-birth-month" className="sr-only">Birth month</label>
-                  <select id="auth-birth-month" value={birthMonth} onChange={e => setBirthMonth(e.target.value)} required aria-describedby="auth-birth-hint" className={`${inputClass} flex-[3]`}>
+                  <select id="auth-birth-month" value={birthMonth} onChange={e => setBirthMonth(e.target.value)} required className={`${inputClass} flex-[3]`}>
                     <option value="">Month</option>
                     {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
                   </select>
                   <label htmlFor="auth-birth-year" className="sr-only">Birth year</label>
-                  <select id="auth-birth-year" value={birthYear} onChange={e => setBirthYear(e.target.value)} required aria-describedby="auth-birth-hint" className={`${inputClass} flex-[2]`}>
+                  <select id="auth-birth-year" value={birthYear} onChange={e => setBirthYear(e.target.value)} required className={`${inputClass} flex-[2]`}>
                     <option value="">Year</option>
                     {Array.from({ length: 100 }, (_, i) => thisYear - i).map(y => <option key={y} value={y}>{y}</option>)}
                   </select>
                 </div>
-                <p id="auth-birth-hint" className="text-xs mt-1.5 text-stone-500">Only used to check you're 13 or older. We don't keep it.</p>
               </fieldset>
             )}
             {!teenStep && mode === 'signup' && (
@@ -375,8 +355,8 @@ const AuthModal: React.FC<AuthModalProps> = ({ onClose, onSuccess, inline, initi
 
             <button type="submit" disabled={loading} aria-busy={loading} className="ng-button-primary w-full min-h-[52px] text-base">
               {loading
-                ? (mode === 'signup' ? 'Starting your field page…' : mode === 'login' ? 'Logging you in…' : 'Sending…')
-                : mode === 'signup' ? 'Start my field page' : mode === 'login' ? 'Log in' : 'Send reset link'}
+                ? (mode === 'signup' ? 'Creating your account…' : mode === 'login' ? 'Logging you in…' : 'Sending…')
+                : mode === 'signup' ? 'Create account' : mode === 'login' ? 'Log in' : 'Send reset link'}
             </button>
             {teenStep && step === 'guardian' && <button type="button" onClick={() => { setStep('form'); setError(''); }} className={`${linkBtn} self-center text-sm`}>Back</button>}
           </form>
@@ -385,12 +365,18 @@ const AuthModal: React.FC<AuthModalProps> = ({ onClose, onSuccess, inline, initi
 
         <div className={`mt-4 text-center text-sm text-stone-600 ${step === 'sent' && mode === 'signup' ? 'hidden' : ''}`}>
           {mode === 'reset' && (
-            <>Remembered it? <button type="button" onClick={() => switchMode('login')} className={linkBtn}>Back to log in</button></>
+            <>Remembered it? <button type="button" onClick={() => switchMode('login')} className={linkBtn}>Log in</button></>
+          )}
+          {mode === 'login' && (
+            <>New here? <button type="button" onClick={() => switchMode('signup')} className={linkBtn}>Create an account</button></>
+          )}
+          {mode === 'signup' && !blocked && !teenStep && (
+            <>Have an account? <button type="button" onClick={() => switchMode('login')} className={linkBtn}>Log in</button></>
           )}
         </div>
         {mode === 'signup' && (
           <p className="mt-2 text-xs text-stone-500 text-center leading-relaxed">
-            By joining you agree to our <a href="/terms.html" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-stone-800">Terms</a> and <a href="/privacy.html" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-stone-800">Privacy Policy</a>, and confirm you are 13 or older.
+            By creating an account you agree to our <a href="/terms.html" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-stone-800">Terms</a> and <a href="/privacy.html" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-stone-800">Privacy Policy</a>, and confirm you are 13 or older.
           </p>
         )}
       </div>

@@ -808,7 +808,7 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
                                   {stillWaiting && waitTimedOut
                                       ? <><Glyph name="guide" size={14} className="text-stone-500" /><span className="text-stone-700">Your guide is taking too long. You can name it yourself.</span></>
                                       : lookingNow
-                                      ? <><span className="inline-flex" aria-hidden="true"><Glyph name="guide" size={14} /></span>Your guide, an AI, is looking…</>
+                                      ? <><span className="inline-flex" aria-hidden="true"><Glyph name="guide" size={14} /></span>Identifying…</>
                                       : <>{nameFromGuide && confidenceWords(currentSnapshot?.aiConfidence) && <><Glyph name="guide" size={14} className="text-stone-500" /><span className="text-stone-700">From your guide (AI): {confidenceWords(currentSnapshot?.aiConfidence)}.</span></>}<span>Change it if it's wrong.</span></>}
                               </p>
                               {!lookingNow && candidates.length > 0 && (
@@ -837,28 +837,22 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
                               )}
                           </section>
 
-                          {/* Safety notes stay in view */}
-                          {((isFungiPost({ labels }) || currentSnapshot?.aiFlags?.fungi) || currentSnapshot?.aiError || currentSnapshot?.aiFlags?.isNatureSubject === false || (currentSnapshot?.needsExpertReview && !currentSnapshot?.aiError) || (currentSnapshot?.aiSafetyNote && !currentSnapshot?.aiFlags?.fungi) || anySensitive || anyPeople) && (
-                              <div className="space-y-3 -mt-3">
-                                  {(isFungiPost({ labels }) || currentSnapshot?.aiFlags?.fungi) && <FungiWarning />}
-                                  {currentSnapshot?.aiError && (
-                                      <p className="text-sm text-amber-950 border-l-2 border-amber-600 pl-3.5 py-1 leading-[1.6]">{currentSnapshot.aiError.replace(/[.\s]+$/, '')}. Add your own name above, or tap Name it again. You know what you saw.</p>
-                                  )}
-                                  {currentSnapshot?.aiFlags && currentSnapshot.aiFlags.isNatureSubject === false && (
-                                      <p className="text-sm text-amber-950 border-l-2 border-amber-600 pl-3.5 py-1 leading-[1.6]">This doesn't look like a nature sighting. NatureGram is for wild plants, animals, fungi and natural sounds.</p>
-                                  )}
-                                  {currentSnapshot?.needsExpertReview && !currentSnapshot?.aiError && (
-                                      <p className="text-sm text-stone-700 border-l border-stone-300 pl-3.5 py-1 leading-[1.6]"><strong className="font-semibold">Low certainty.</strong> Check the name before sharing. Once shared, other explorers can confirm or suggest a better name.</p>
-                                  )}
-                                  {currentSnapshot?.aiSafetyNote && !currentSnapshot?.aiFlags?.fungi && (
-                                      <p className="text-sm text-red-900 border-l-2 border-red-700 pl-3.5 py-1 leading-[1.6]">{currentSnapshot.aiSafetyNote}</p>
-                                  )}
-                                  {anySensitive && <p className="text-sm text-stone-700 border-l border-stone-300 pl-3.5 py-1 leading-[1.6] flex gap-2"><Glyph name="shield" size={20} className="text-stone-500 shrink-0" /><span>Location hidden: this may be a sensitive or threatened species. Sharing where it lives can put it at risk.</span></p>}
-                                  {anyPeople && (
-                                      <p className="text-sm text-stone-700 border-l border-stone-300 pl-3.5 py-1 leading-[1.6] flex gap-2"><Glyph name="person" size={20} className="text-stone-500 shrink-0" /><span>People may be visible in a capture. Only share it publicly if they're happy to appear.</span></p>
-                                  )}
-                              </div>
-                          )}
+                          {/* Notes about this capture: the fungi warning always, then only the most important other one */}
+                          {(() => {
+                              const fungi = isFungiPost({ labels }) || !!currentSnapshot?.aiFlags?.fungi;
+                              const warn = 'text-sm text-amber-950 border-l-2 border-amber-600 pl-3.5 py-1 leading-[1.6]';
+                              const quiet = 'text-sm text-stone-700 border-l border-stone-300 pl-3.5 py-1 leading-[1.6] flex gap-2';
+                              const note: React.ReactNode =
+                                  currentSnapshot?.aiSafetyNote && !fungi ? <p className="text-sm text-red-900 border-l-2 border-red-700 pl-3.5 py-1 leading-[1.6]">{currentSnapshot.aiSafetyNote}</p>
+                                  : currentSnapshot?.aiError ? <p className={warn}>{currentSnapshot.aiError.replace(/[.\s]+$/, '')}. Name it yourself, or tap Name it again.</p>
+                                  : currentSnapshot?.aiFlags?.isNatureSubject === false ? <p className={warn}>This doesn't look like wild nature.</p>
+                                  : anyPeople ? <p className={quiet}><Glyph name="person" size={20} className="text-stone-500 shrink-0" /><span>People may be visible. Share only if they're happy to appear.</span></p>
+                                  : anySensitive ? <p className={quiet}><Glyph name="shield" size={20} className="text-stone-500 shrink-0" /><span>Location hidden to protect this species.</span></p>
+                                  : currentSnapshot?.needsExpertReview ? <p className={quiet}><span>Not sure of this name. Check it before sharing.</span></p>
+                                  : null;
+                              if (!fungi && !note) return null;
+                              return <div className="space-y-3 -mt-3">{fungi && <FungiWarning />}{note}</div>;
+                          })()}
 
                           {/* 2. One thing about it */}
                           <section>

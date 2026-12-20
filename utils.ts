@@ -297,3 +297,24 @@ export const extForMime = (type: string, kind: 'image' | 'video' | 'audio'): str
   };
   return map[t] || (kind === 'video' ? 'mp4' : kind === 'audio' ? 'm4a' : 'jpg');
 };
+
+/**
+ * The guide writes for a screen, not a document: Markdown marks (**bold**, _italic_, # headings,
+ * bullet stars, `code`, [links](…)) are removed so they never show up as raw symbols. Line breaks stay.
+ */
+export function plainText(s: unknown): string {
+  if (s == null) return '';
+  return String(s)
+    .replace(/```[\s\S]*?```/g, m => m.replace(/```\w*\n?/g, ''))
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s{0,3}>\s?/gm, '')
+    .replace(/^\s*[-*+•]\s+/gm, '')
+    .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '$2')
+    .replace(/(^|[^\p{L}\p{N}*_])([*_])(?=\S)([^*_\n]*?\S)\2(?![\p{L}\p{N}])/gu, '$1$3')
+    .replace(/\*{2,}|_{3,}/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .trim();
+}

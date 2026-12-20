@@ -1,6 +1,6 @@
 import { apiUrl } from './apiOrigin';
 import { appCheckHeaders } from './appCheck';
-import { videoKeyframes, geminiMime, geminiCanRead } from '../utils';
+import { videoKeyframes, geminiMime, geminiCanRead, plainText } from '../utils';
 import { auth } from "../firebaseConfig";
 import { signInAnonymously } from "firebase/auth";
 import type { EthologicalDescriptors, NaturalistPersona, CommunityPost } from "../types";
@@ -242,14 +242,14 @@ const normalize = (raw: any, location?: string): AnalysisResult => {
   });
   return {
     taxonomy: taxonomy.length ? taxonomy : [],
-    ecologic: String(raw?.ecologic || '').trim().slice(0, 2000),
+    ecologic: plainText(raw?.ecologic).slice(0, 2000),
     hashtags: [...tags].slice(0, 8),
     location: location && !/^-?\d+(\.\d+)?,-?\d+(\.\d+)?$/.test(location) ? location : '',
     confidence,
     identifications: ids,
     flags,
     needsExpertReview: !!raw?.needsExpertReview || confidence === 'low',
-    safetyNote: String(raw?.safetyNote || '').slice(0, 200),
+    safetyNote: plainText(raw?.safetyNote).slice(0, 200),
     model: MODEL_IDENTIFY,
     promptVersion: AI_PROMPT_VERSION,
     resultId: typeof raw?.ngResultId === 'string' ? raw.ngResultId : undefined,
@@ -412,7 +412,7 @@ Sightings:\n${summary}`,
       });
       const r = JSON.parse(response.text || '{}');
       if (!r.title) throw new AiError('No summary produced.', 'invalid');
-      return { title: String(r.title).slice(0, 120), description: String(r.description || '').slice(0, 1000) };
+      return { title: plainText(r.title).slice(0, 120), description: plainText(r.description).slice(0, 1000) };
     }, 2);
   },
 };

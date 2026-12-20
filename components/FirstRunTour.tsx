@@ -3,10 +3,10 @@ import Glyph from './Glyph';
 import { track } from '../services/analytics.ts';
 
 /**
- * A four-step welcome (Moments, Wild, the Lens, Journal and You), skippable at every step.
+ * A three-step welcome (Moments, the Lens, Journal), skippable at every step.
  * Each step spotlights a real element marked with data-tour="…" and puts a small card beside it;
  * a step whose element is not on screen shows a centred card. Everything else is taught in place,
- * once, by FirstHint.
+ * by the screens themselves.
  */
 
 export const TOUR_KEY = 'naturegram_tour_v1';
@@ -27,12 +27,11 @@ const remember = (how: 'done' | 'skipped') => {
 
 type Step = { id: string; target: string; title: string; body: string };
 
-/** Four steps, then the explorer finds the rest in place (see FirstHint and the swipe cue on Moments). */
+/** Three one-line steps; everything else is plain from the screens themselves. */
 const STEPS: Step[] = [
-  { id: 'moments', target: 'reels', title: 'Moments', body: 'Short clips from outside. Swipe up for the next one; tap the name to read the whole sighting. These tabs take you anywhere. When something covers them, the arrow at the top (or your phone\'s back) brings you back.' },
-  { id: 'wild', target: 'feed', title: 'Wild', body: 'Every sighting explorers have shared, from first buds to rare visitors. Scroll down to wander; tap one to open it.' },
-  { id: 'lens', target: 'capture', title: 'The Lens', body: 'Point your camera at anything alive. Your guide, an AI, helps you put a name to it. It can be wrong, so look closely too.' },
-  { id: 'journal', target: 'journal', title: 'Journal and You', body: 'Journal holds every sighting you make, by day, species or place. You is your public field page; Settings there has privacy, notifications and Log out.' },
+  { id: 'moments', target: 'reels', title: 'Moments', body: 'Short clips from outside. Swipe up for more.' },
+  { id: 'lens', target: 'capture', title: 'The Lens', body: 'Point your camera at anything alive to name it.' },
+  { id: 'journal', target: 'journal', title: 'Journal', body: 'Everything you find is kept here.' },
 ];
 
 const findTarget = (target: string): HTMLElement | null => {
@@ -193,14 +192,14 @@ const FirstRunTour: React.FC<FirstRunTourProps> = ({ onClose }) => {
 
       <div
         ref={cardRef}
-        className={`fixed w-[min(340px,calc(100vw-32px))] ${motion}`}
+        className="fixed w-[min(340px,calc(100vw-32px))]"
         style={{ top: cardPos?.top ?? -9999, left: cardPos?.left ?? -9999, visibility: cardPos ? 'visible' : 'hidden' }}
       >
         <div className="bg-day-bg rounded-2xl p-6 shadow-[0_24px_60px_-24px_rgba(0,0,0,0.55)] relative overflow-hidden">
           <button onClick={() => close('skipped')} className="absolute top-3 right-3 min-h-[44px] px-3 ng-link-quiet no-underline hover:underline">
             Skip
           </button>
-          <Glyph name={step.id === 'moments' ? 'firefly' : step.id === 'wild' ? 'fern' : step.id === 'lens' ? 'lens' : 'rings'} size={24} className="text-stone-500" />
+          <Glyph name={step.id === 'moments' ? 'firefly' : step.id === 'lens' ? 'lens' : 'rings'} size={24} className="text-stone-500" />
           <h2 id="first-tour-title" className="pr-14 ng-subtitle mt-3">{step.title}</h2>
           <p id="first-tour-body" className="ng-small text-[15px] text-stone-700 mt-2">{step.body}</p>
           <p className="sr-only" aria-live="polite" aria-atomic="true">{`Step ${index + 1} of ${total}. ${step.title}. ${step.body}`}</p>

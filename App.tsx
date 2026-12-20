@@ -20,7 +20,6 @@ import { identify, track, getConsent, onConsentChange } from './services/analyti
 import { registerToken, showLocalNotification } from './services/push.ts';
 import Glyph, { GlyphName } from './components/Glyph.tsx';
 import BrandMark from './components/BrandMark';
-import FirstHint from './components/FirstHint';
 import { wasOverlayPop, useBackToClose, overlayOpen } from './services/overlayStack';
 import { startUpdateWatch, reloadNow, justUpdated } from './services/appUpdate';
 import { useFocusTrap } from './services/focusTrap';
@@ -728,16 +727,6 @@ const App: React.FC = () => {
     if (justUpdated()) { setLimitNotice('NatureGram is up to date.'); window.setTimeout(() => setLimitNotice(n => n === 'NatureGram is up to date.' ? '' : n), 3000); }
     return startUpdateWatch({ isSafe: () => safeToReloadRef.current(), onReady: () => setUpdateReady(true) });
   }, []);
-  // The first window anyone opens teaches, once, how every window closes
-  useEffect(() => {
-    const onFirst = () => {
-      const tip = "Tap × or outside to close. Your phone's back works too.";
-      window.setTimeout(() => setLimitNotice(n => n || tip), 600);
-      window.setTimeout(() => setLimitNotice(n => n === tip ? '' : n), 6000);
-    };
-    window.addEventListener('ng:first-window', onFirst);
-    return () => window.removeEventListener('ng:first-window', onFirst);
-  }, []);
   // A quiet line when the connection drops, so failures make sense
   const [offline, setOffline] = useState(() => typeof navigator !== 'undefined' && navigator.onLine === false);
   useEffect(() => {
@@ -750,6 +739,8 @@ const App: React.FC = () => {
   // The weekly line is a member's own week, so guests never get a dot for it
   const isMemberMode = !!userMode?.userId && userMode.userId !== 'explorer_guest' && !userMode.isAnonymous;
   const letterUnread = isMemberMode && letterSeenWeek !== thisWeek;
+  // A member who came back to the landing page (the logo) is welcomed back in, not asked to log in
+  const landingMember = isMemberMode;
   const period = getThemePeriod();
   const extra = getNaturalistExtra(dailyTheme?.id);
 
@@ -784,7 +775,6 @@ const App: React.FC = () => {
               </div>
             </header>
             <div className="flex-1 overflow-y-auto no-scrollbar px-6 pb-10">
-              <FirstHint id="activity" text="Marvels, field notes, new followers and letters about you land here." className="!mx-0 !mt-0 mb-4" />
               {/* Your week outside: one short line, the week's new plates and a way to share them */}
               <article aria-labelledby="field-letter-title" className="py-6 border-y border-stone-200/80">
                 <p className="ng-kicker">This week</p>
@@ -886,20 +876,22 @@ const App: React.FC = () => {
                 <div className="mt-6 md:mt-8 flex flex-wrap items-center gap-x-6 gap-y-4">
                   <button
                     type="button"
-                    onClick={enterApp}
+                    onClick={landingMember ? () => handleNavigationRequest(AppView.COMMUNITY) : enterApp}
                     className="group inline-flex items-center gap-3 rounded-full bg-white text-stone-900 pl-6 pr-5 py-3.5 text-base font-semibold shadow-[0_10px_30px_-12px_rgba(0,0,0,0.6)] transition-transform duration-200 hover:-translate-y-px active:translate-y-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"
                   >
-                    Explore the wild
+                    {landingMember ? 'Back to the wild' : 'Explore the wild'}
                     <Glyph name="forward" size={20} className="text-theme-deep transition-transform duration-200 group-hover:translate-x-0.5" />
                   </button>
-                  {/* Returning members sign in here, without passing through guest mode */}
-                  <button
-                    type="button"
-                    onClick={() => setAuthModal({ signUp: false })}
-                    className="text-sm font-medium text-white hover:text-white underline decoration-white/50 hover:decoration-white underline-offset-[6px] min-h-[44px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white/80 rounded"
-                  >
-                    Log in
-                  </button>
+                  {/* Returning members sign in here, without passing through guest mode: a real button, easy to find */}
+                  {!landingMember && (
+                    <button
+                      type="button"
+                      onClick={() => setAuthModal({ signUp: false })}
+                      className="inline-flex items-center rounded-full border border-white/80 text-white px-6 py-3.5 text-base font-semibold hover:bg-white/10 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"
+                    >
+                      Log in
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={openNaturalist}
@@ -1019,7 +1011,7 @@ const App: React.FC = () => {
                   onViewProfile={(uid) => handleNavigationRequest(AppView.USER_PROFILE, { userId: uid })}
                   activeDraftsCount={activeDraftsCount}
                   onViewDrafts={() => setCurrentView(AppView.DRAFTS)}
-                  onLogoClick={scrollFeedToTop}
+                  onLogoClick={() => handleNavigationRequest(AppView.LANDING)}
                   onRequireAccount={requireAccount}
                   dailyTheme={dailyTheme}
                   onOpenNaturalist={openNaturalist}
@@ -1298,9 +1290,9 @@ const LensChooser: React.FC<{ onClose: () => void; onPick: (how: 'observation' |
   let last = 'observation';
   try { last = localStorage.getItem(MODE_PREF_KEY) === 'conversation' ? 'conversation' : 'observation'; } catch { /* storage blocked */ }
   const options: { how: 'observation' | 'conversation' | 'roll'; glyph: GlyphName; title: string; body: string }[] = [
-    { how: 'observation', glyph: 'eye', title: 'Look and capture', body: 'Point at anything alive and tap to capture. Your guide names what you found afterwards. Free.' },
-    { how: 'conversation', glyph: 'mic', title: 'Talk with your guide', body: 'Your guide, an AI, sees and hears with you and answers out loud. Uses your live minutes.' },
-    { how: 'roll', glyph: 'gallery', title: 'Bring in from your camera roll', body: 'Photos, clips or sounds you have already taken.' },
+    { how: 'observation', glyph: 'eye', title: 'Look and capture', body: 'Capture now, named afterwards. Free.' },
+    { how: 'conversation', glyph: 'mic', title: 'Talk with your guide', body: 'It answers out loud. Uses live minutes.' },
+    { how: 'roll', glyph: 'gallery', title: 'Add from camera roll', body: 'Photos, clips or sounds you took.' },
   ];
   return (
     <div className="fixed inset-0 z-[150] flex items-end sm:items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="lens-choice-title">

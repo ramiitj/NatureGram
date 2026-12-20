@@ -1,5 +1,5 @@
 
-import { openExternal, timeAgo, likeTotal, looksLikeSpam } from '../utils';
+import { openExternal, timeAgo, likeTotal, looksLikeSpam, plainText } from '../utils';
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import PlayableVideo, { PlayableAudio, resolvePoster, resolvePlayableVideo } from './PlayableVideo';
 import { FirebaseService, peekFirstTiles, releaseFirstTiles } from '../services/firebaseService';
@@ -24,12 +24,11 @@ import { watchTeen } from '../services/guardian';
 import { getShareUrl } from '../utils';
 import ReportSheet, { ReportTarget } from './ReportSheet';
 import BrandMark from './BrandMark';
-import FirstHint from './FirstHint';
 import { PlateStamp } from './SpecimenPlate';
 import { groupOf, seasonOf, GROUP_GLYPH, LifeGroup, toMs, namesOf, reconciledStats } from '../services/lifeList';
 import { speciesPath } from '../services/speciesSlug';
 import AuthModal from './AuthModal';
-import { WonderIcon, WonderBurst, wonderLabel, fieldMoment, observedBehaviour, insightBeyond, SoundScape } from './Wonder';
+import { WonderIcon, WonderBurst, wonderLabel, observedBehaviour, insightBeyond, SoundScape } from './Wonder';
 import { hapticFeedback } from '../utils';
 
 /** Tags worth showing a reader: not the app's own (#fieldguide, #naturegram) and not the species name already in the title. */
@@ -689,8 +688,6 @@ const Community: React.FC<CommunityProps> = ({
   }, []);
   /** Kinds of life present in what's loaded, so the chip row never offers an empty choice */
   const groupsPresent = React.useMemo(() => new Set(posts.map(p => groupOf(p))), [posts]);
-  // Re-read the hour each time the feed mounts; no need to tick live.
-  const moment = React.useMemo(() => fieldMoment(), []);
   const [challenge, setChallenge] = useState<{ explorers: number; mine: boolean; capped: boolean } | null>(null);
   useEffect(() => {
       if (isJournalOnly || !themeExtra.challengeTag) return;
@@ -995,6 +992,8 @@ const Community: React.FC<CommunityProps> = ({
   }, [loadMore]);
 
   const [isEditing, setIsEditing] = useState(false);
+  // The owner of an unnamed sighting names it in place
+  const [naming, setNaming] = useState<string | null>(null);
   const [localFlipH, setLocalFlipH] = useState(false);
   const [localFlipV, setLocalFlipV] = useState(false);
   const [fetchedPostId, setFetchedPostId] = useState<string | null>(null);
@@ -1840,7 +1839,7 @@ const Community: React.FC<CommunityProps> = ({
                     <button
                         type="button"
                         onClick={() => onLogoClick?.()}
-                        aria-label={isJournalOnly ? 'Scroll to top of journal' : 'NatureGram, back to the top'}
+                        aria-label={isJournalOnly ? 'Scroll to top of journal' : 'NatureGram home'}
                         className="text-left transition-opacity hover:opacity-80 rounded-lg"
                     >
                         {isJournalOnly ? (
@@ -1853,12 +1852,7 @@ const Community: React.FC<CommunityProps> = ({
                             </h1>
                         )}
                     </button>
-                    {!isJournalOnly && (
-                        <p className="text-sm leading-[1.5] text-stone-500 mt-2 flex items-center gap-2">
-                            <Glyph name={moment.icon} size={16} className="text-stone-400" />
-                            <span>{moment.name}: {moment.hint}</span>
-                        </p>
-                    )}
+
                 </div>
 
                 <div className="flex items-start gap-0.5 -mr-2 shrink-0">
@@ -1953,7 +1947,7 @@ const Community: React.FC<CommunityProps> = ({
                 >
                     <span className="ng-rule mt-[14px] shrink-0" aria-hidden="true" />
                     <span className="flex-1 min-w-0 ng-measure">
-                        <span className="block font-display italic text-[20px] leading-[1.35] text-stone-900 text-pretty">{themeExtra.challenge}</span>
+                        <span className="block font-display italic text-[17px] leading-[1.4] text-stone-900 line-clamp-2">{themeExtra.challenge}</span>
                         <span className="block ng-caption mt-1.5">
                             {[`${dailyTheme.naturalist}'s challenge`, `${themePeriod.daysRemaining} ${themePeriod.daysRemaining === 1 ? 'day' : 'days'} left`, challenge?.mine ? 'you answered' : challenge?.explorers ? `${challenge.capped ? '60+' : challenge.explorers} answered` : null].filter(Boolean).join(' · ')}
                         </span>
@@ -2128,7 +2122,6 @@ const Community: React.FC<CommunityProps> = ({
                 </div>
             ) : (
                 <>
-                    {!isJournalOnly && <FirstHint id="wild" text="Scroll for today's sightings. Tap one to open it." className="!mx-0 !mt-0 mb-6" />}
                     <FeedGrid posts={displayPosts} onPostClick={handlePostClick} hideCounts={hideCounts} label={isJournalOnly ? 'Your sightings' : feedMode === 'following' ? 'Sightings from explorers you follow' : "Today's sightings"} />
                 </>
             )}
@@ -2351,7 +2344,7 @@ const Community: React.FC<CommunityProps> = ({
                                     </div>
                                     <div className="px-6 pt-2 pb-6 md:px-8 flex-1 overflow-y-auto hidden-scrollbar flex flex-col space-y-8">
                                         {activePost.curatorNote && (
-                                            <p className="ng-small flex gap-3"><Glyph name="guide" size={16} className="text-stone-400 mt-1 shrink-0" /><span><span className="font-medium text-stone-800">Why you're seeing this:</span> {activePost.curatorNote}</span></p>
+                                            <p className="ng-small flex gap-3"><Glyph name="guide" size={16} className="text-stone-400 mt-1 shrink-0" /><span><span className="font-medium text-stone-800">Why you're seeing this:</span> {plainText(activePost.curatorNote)}</span></p>
                                         )}
                                         {(() => {
                                             const species = currentItem.labels?.[0];
@@ -2359,7 +2352,7 @@ const Community: React.FC<CommunityProps> = ({
                                             const names = namesOf({ ...currentItem, aiIdentifications: (currentItem as any).aiIdentifications || (activePost as any).aiIdentifications });
                                             const behaviour = observedBehaviour(currentItem.behavior);
                                             const alsoSeen = (currentItem.labels || []).slice(1).filter(l => !names.latin || l.trim().toLowerCase() !== names.latin.toLowerCase());
-                                            const insight = currentItem.aiInsight ? (insightBeyond(currentItem.aiInsight, behaviour).length ? insightBeyond(currentItem.aiInsight, behaviour) : currentItem.aiInsight.split(/\n+/).filter(Boolean)) : [];
+                                            const insight = currentItem.aiInsight ? (insightBeyond(currentItem.aiInsight, behaviour).length ? insightBeyond(currentItem.aiInsight, behaviour) : plainText(currentItem.aiInsight).split(/\n+/).filter(Boolean)) : [];
                                             return (
                                                 <>
                                                     <div>
@@ -2370,6 +2363,25 @@ const Community: React.FC<CommunityProps> = ({
                                                             </button>
                                                         ) : activePost.title && !PLACEHOLDER_NAME.test(activePost.title) ? (
                                                             <h2 className="ng-title">{activePost.title}</h2>
+                                                        ) : isPostOwner && (activePost.items?.length || 0) <= 1 ? (
+                                                            naming === null ? (
+                                                                <button type="button" onClick={() => setNaming('')} className="ng-title italic text-stone-700 underline decoration-theme-accent/60 underline-offset-[6px] text-left">Name this sighting</button>
+                                                            ) : (
+                                                                <form className="flex gap-2 items-center" onSubmit={async (e) => {
+                                                                    e.preventDefault();
+                                                                    const name = naming.trim().slice(0, 80);
+                                                                    if (!name) return;
+                                                                    try {
+                                                                        await FirebaseService.updatePost(activePost.id, { labels: [name], title: name } as any);
+                                                                        setActivePost(p => p ? { ...p, labels: [name], title: name } : p);
+                                                                        setNaming(null);
+                                                                    } catch { showToast("Couldn't save the name. Try again."); }
+                                                                }}>
+                                                                    <label htmlFor={`name-${activePost.id}`} className="sr-only">Name of what you saw</label>
+                                                                    <input id={`name-${activePost.id}`} autoFocus value={naming} onChange={e => setNaming(e.target.value)} placeholder="e.g. Indian peafowl" className="ng-field flex-1 min-h-[48px] px-3.5" />
+                                                                    <button type="submit" className="ng-button-primary min-h-[48px] px-5">Save</button>
+                                                                </form>
+                                                            )
                                                         ) : <h2 className="ng-title italic text-stone-700">Unnamed sighting</h2>}
                                                         <Provenance item={currentItem} post={activePost} agree={agreeCount} />
                                                         {behaviour && <p className="ng-body mt-3">{behaviour}</p>}
@@ -2398,7 +2410,7 @@ const Community: React.FC<CommunityProps> = ({
                                                     )}
 
                                                     {(activePost.items?.length || 0) > 1 && activePost.description && (
-                                                        <p className="ng-body">{activePost.description}</p>
+                                                        <p className="ng-body">{plainText(activePost.description)}</p>
                                                     )}
                                                 </>
                                             );
