@@ -28,7 +28,7 @@ import { PlateStamp } from './SpecimenPlate';
 import { groupOf, seasonOf, GROUP_GLYPH, LifeGroup, toMs, namesOf, reconciledStats } from '../services/lifeList';
 import { speciesPath } from '../services/speciesSlug';
 import AuthModal from './AuthModal';
-import { WonderIcon, WonderBurst, wonderLabel, observedBehaviour, insightBeyond, SoundScape } from './Wonder';
+import { WonderIcon, WonderBurst, wonderLabel, observedBehaviour, ecoLogic, SoundScape } from './Wonder';
 import { hapticFeedback } from '../utils';
 
 /** Tags worth showing a reader: not the app's own (#fieldguide, #naturegram) and not the species name already in the title. */
@@ -2362,7 +2362,9 @@ const Community: React.FC<CommunityProps> = ({
                                             const names = namesOf({ ...currentItem, aiIdentifications: (currentItem as any).aiIdentifications || (activePost as any).aiIdentifications });
                                             const behaviour = observedBehaviour(currentItem.behavior);
                                             const alsoSeen = (currentItem.labels || []).slice(1).filter(l => !names.latin || l.trim().toLowerCase() !== names.latin.toLowerCase());
-                                            const insight = currentItem.aiInsight ? (insightBeyond(currentItem.aiInsight, behaviour).length ? insightBeyond(currentItem.aiInsight, behaviour) : plainText(currentItem.aiInsight).split(/\n+/).filter(Boolean)) : [];
+                                            const eco = ecoLogic(behaviour, currentItem.aiInsight);
+                                            const fromGuide = !!currentItem.aiInsight;
+                                            const tagsHere = visibleTags(activePost);
                                             return (
                                                 <>
                                                     <div>
@@ -2394,7 +2396,6 @@ const Community: React.FC<CommunityProps> = ({
                                                             )
                                                         ) : <h2 className="ng-title italic text-stone-700">Unnamed sighting</h2>}
                                                         <Provenance item={currentItem} post={activePost} agree={agreeCount} />
-                                                        {behaviour && <p className="ng-body ng-justify mt-3">{behaviour}</p>}
                                                         {alsoSeen.length > 0 && (
                                                             <p className="ng-small mt-2">Also in view: {alsoSeen.map((l, i) => (
                                                                 <React.Fragment key={l}>{i > 0 && ', '}<button onClick={() => handleSpeciesClick(l, currentItem.locationArea)} className="italic text-stone-900 hover:underline">{l}</button></React.Fragment>
@@ -2411,16 +2412,27 @@ const Community: React.FC<CommunityProps> = ({
                                                         </figure>
                                                     )}
 
-                                                    {insight.length > 0 && (
-                                                        <section aria-labelledby={`why-${activePost.id}`}>
-                                                            <h3 id={`why-${activePost.id}`} className="ng-subtitle flex items-center gap-3"><span className="ng-rule" aria-hidden="true" />Why it does this</h3>
-                                                            <p className="ng-caption mt-1 mb-3 pl-11">{(currentItem as any).aiInsightEdited || (activePost as any).aiInsightEdited ? 'From the guide (AI), edited by the explorer' : 'From the guide (AI)'}</p>
-                                                            <WhyItDoes key={`${activePost.id}-${activeItemIndex}`} paragraphs={insight} />
+                                                    {/* Eco-logic: the one place that says what it's doing and why, with its tags and a way to read more */}
+                                                    {(eco.length > 0 || tagsHere.length > 0) && (
+                                                        <section aria-labelledby={`eco-${activePost.id}`}>
+                                                            <h3 id={`eco-${activePost.id}`} className="ng-subtitle flex items-center gap-3"><span className="ng-rule" aria-hidden="true" />Eco-logic</h3>
+                                                            {fromGuide && <p className="ng-caption mt-1 mb-3 pl-11">{(currentItem as any).aiInsightEdited || (activePost as any).aiInsightEdited ? 'From the guide (AI), edited by the explorer' : 'From the guide (AI)'}</p>}
+                                                            {eco.length > 0 && <div className={fromGuide ? '' : 'mt-3'}><WhyItDoes key={`${activePost.id}-${activeItemIndex}`} paragraphs={eco} /></div>}
+                                                            {tagsHere.length > 0 && (
+                                                                <div className="flex flex-wrap gap-x-4 gap-y-1 mt-3">
+                                                                    {tagsHere.map(tag => (
+                                                                        <button key={tag} onClick={() => handleTagClick(tag)} className="text-sm text-stone-600 hover:text-stone-900 hover:underline underline-offset-4 min-h-[44px]">
+                                                                            {tag.startsWith('#') ? tag : `#${tag}`}
+                                                                        </button>
+                                                                    ))}
+                                                                </div>
+                                                            )}
+                                                            {species && !PLACEHOLDER_NAME.test(names.common || species) && (
+                                                                <button onClick={() => handleSpeciesClick(names.common || species, currentItem.locationArea)} className="ng-link-quiet min-h-[44px] mt-1 inline-flex items-center gap-1.5">
+                                                                    More about {names.common || species}<Glyph name="forward" size={16} />
+                                                                </button>
+                                                            )}
                                                         </section>
-                                                    )}
-
-                                                    {(activePost.items?.length || 0) > 1 && activePost.description && (
-                                                        <p className="ng-body ng-justify">{plainText(activePost.description)}</p>
                                                     )}
                                                 </>
                                             );
@@ -2438,15 +2450,6 @@ const Community: React.FC<CommunityProps> = ({
                                             />
                                         )}
 
-                                        {visibleTags(activePost).length > 0 && (
-                                            <div className="flex flex-wrap gap-x-4 gap-y-1">
-                                                {visibleTags(activePost).map(tag => (
-                                                    <button key={tag} onClick={() => handleTagClick(tag)} className="text-sm text-stone-600 hover:text-stone-900 hover:underline underline-offset-4 min-h-[44px]">
-                                                        {tag.startsWith('#') ? tag : `#${tag}`}
-                                                    </button>
-                                                ))}
-                                            </div>
-                                        )}
 
                                         <div className="pb-4 md:pb-8">
                                             <button
