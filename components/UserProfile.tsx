@@ -673,7 +673,7 @@ const UserProfile: React.FC<UserProfileProps> = ({ userId, currentUserId, isAnon
       <main className="flex-1 overflow-y-auto no-scrollbar pb-24">
         <section className="ng-page pt-6 pb-6 max-w-4xl">
           <div className="flex items-center gap-5">
-            <button onClick={() => isOwnProfile && setSheet('edit')} disabled={!isOwnProfile} aria-label={isOwnProfile ? 'Change your photo' : undefined} className="shrink-0 rounded-full">
+            <button onClick={() => isOwnProfile && setSheet('edit')} disabled={!isOwnProfile} aria-label={isOwnProfile ? 'Change your photo' : `${username}'s photo`} className="shrink-0 rounded-full">
               <Avatar url={profile?.avatarUrl} name={username} />
             </button>
             <div className="min-w-0">
@@ -736,7 +736,7 @@ const UserProfile: React.FC<UserProfileProps> = ({ userId, currentUserId, isAnon
                 <button onClick={async () => {
                   // A letter that can't be opened says why, instead of doing nothing.
                   try { await onMessage?.(userId); } catch (e: any) { console.error('letter failed', e); showToast(socialError(e, 'Could not open a letter. Please try again.')); }
-                }} className="ng-button-quiet flex-1 sm:flex-none"><Glyph name="letter" size={20} className="text-stone-500" />Write a letter</button>
+                }} className="ng-button-quiet flex-1 sm:flex-none whitespace-nowrap px-4 sm:px-6"><Glyph name="letter" size={20} className="text-stone-500" />Write a letter</button>
                 <button onClick={shareProfile} aria-label="Share field page" className="ng-icon-button w-12 h-12 border border-stone-200"><Glyph name="share" size={20} /></button>
               </>
             )}
@@ -1026,6 +1026,8 @@ const PushToggle: React.FC<{ onToast: (m: string) => void }> = ({ onToast }) => 
     const r = await enablePush();
     if (r === 'granted') { setOn(true); onToast('Notifications on'); }
     else if (r === 'denied') onToast('Notifications are blocked in your browser settings');
+    // Apple only allows notifications for apps on the Home Screen
+    else if (/iPhone|iPad|iPod/.test(navigator.userAgent)) onToast('On iPhone and iPad, add NatureGram to your Home Screen first (Share, then Add to Home Screen)');
     else onToast('This browser does not support notifications');
   };
   return (
@@ -1058,7 +1060,7 @@ const EditProfileSheet: React.FC<{ profile: UserProfileData | null; onClose: () 
       onSaved('Field page updated');
     } catch (err: any) {
       // A photo that can't be cleaned of its location is refused with its own explanation
-      setError(err?.message?.includes('Usernames') || err?.name === 'ImageCleanError' || /location|JPEG/i.test(err?.message || '') ? err.message : 'Could not save your field page. Please try again.');
+      setError(err?.name === 'UsernameError' || err?.name === 'ImageCleanError' || /location|JPEG/i.test(err?.message || '') ? err.message : 'Could not save your field page. Please try again.');
     } finally { setBusy(false); }
   };
 

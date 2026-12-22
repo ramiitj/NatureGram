@@ -47,6 +47,9 @@ test('identify keeps only media and needs some', () => {
 });
 
 test('live setup is governed and later setups are refused', () => {
+  // The captions and the transcript need the words of both sides, whatever the app asked for
+  const words = governLiveSetup({ setup: {} }, DEFAULT_SETTINGS).setup;
+  assert.deepEqual([words.inputAudioTranscription, words.outputAudioTranscription], [{}, {}]);
   const out = governLiveSetup({ setup: { model: 'models/gemini-ultra', systemInstruction: { parts: [{ text: 'Mode: birds' }] },
     tools: [{ functionDeclarations: [{ name: 'trigger_capture' }, { name: 'send_email' }] }, { googleSearch: {} }],
     generationConfig: { responseModalities: ['AUDIO'], maxOutputTokens: 99999, temperature: 5 } } }, S);

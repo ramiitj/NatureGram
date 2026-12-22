@@ -357,14 +357,24 @@ export function mountGuardian(app, deps) {
     return { db, parent, teenUid, consent };
   };
 
-  /** Take a teen's sightings out of the feed (back to their private notebook). */
+  /** Take a teen's sightings out of the feed (back to their private notebook), however many there are. */
+  const hideAll = async (db, teenUid) => {
+    let hidden = 0;
+    for (;;) {
+      const snap = await db.collection('ecosystem_feed').where('userId', '==', teenUid).where('isPublic', '==', true).limit(200).get();
+      if (snap.empty) return hidden;
+      const batch = db.batch();
+      snap.docs.forEach(d => { batch.update(d.ref, { isPublic: false }); batch.delete(db.doc(`feed_thumbnails/${d.id}`)); });
+      await batch.commit();
+      hidden += snap.size;
+    }
+  };
+  /** The same, tried twice; null when some may still be showing (the parent is asked to try again). */
   const makePrivate = async (db, teenUid) => {
-    const snap = await db.collection('ecosystem_feed').where('userId', '==', teenUid).where('isPublic', '==', true).limit(400).get().catch(() => null);
-    if (!snap || snap.empty) return 0;
-    const batch = db.batch();
-    snap.docs.forEach(d => { batch.update(d.ref, { isPublic: false }); batch.delete(db.doc(`feed_thumbnails/${d.id}`)); });
-    await batch.commit().catch(() => {});
-    return snap.size;
+    for (let i = 0; i < 2; i++) {
+      try { return await hideAll(db, teenUid); } catch (e) { log('error', 'guardian hide sightings failed', { teenUid, error: String(e.message).slice(0, 120) }); }
+    }
+    return null;
   };
 
   app.post('/api/guardian/withdraw', limiter, json, async (req, res) => {
@@ -372,11 +382,14 @@ export function mountGuardian(app, deps) {
     if (!ctx) return;
     const { db, parent, teenUid, consent } = ctx;
     if (consent.status !== 'approved') return say(res, 409, 'not-approved', 'Consent isn\'t active for this explorer.');
+    // Sightings first: if this fails the consent is still active, so the parent can simply try again
+    const hidden = await makePrivate(db, teenUid);
+    if (hidden === null) return say(res, 503, 'unavailable', 'We couldn\'t make everything private just now. Please try again.');
     const batch = db.batch();
     batch.set(db.doc(`guardian_consents/${teenUid}`), { status: 'withdrawn', withdrawnAt: FieldValue.serverTimestamp(), history: FieldValue.arrayUnion({ event: 'withdrawn', by: parent.uid, at: Timestamp.now() }) }, { merge: true });
     batch.set(db.doc(`users/${teenUid}`), { guardian: { status: 'withdrawn', withdrawnAt: FieldValue.serverTimestamp() } }, { merge: true });
     await batch.commit();
-    const hidden = await makePrivate(db, teenUid);
+    await makePrivate(db, teenUid); // anything shared in between
     await db.collection(`users/${teenUid}/notifications`).add({
       type: 'system', senderId: 'naturegram', senderName: 'NatureGram', isRead: false, timestamp: FieldValue.serverTimestamp(),
       message: 'Your grown-up has paused sharing. Your field page is private again, and everything in it is still yours.',

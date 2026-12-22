@@ -17,6 +17,7 @@
  * Writes use the Admin SDK; the database rules stop clients creating posts directly.
  */
 import https from 'https';
+import crypto from 'crypto';
 import express from 'express';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { getFlags, getSettings } from './settings.js';
@@ -39,7 +40,8 @@ export const SAFETY_REASONS = ['unsafe', 'words', 'spam'];
 const SAFETY_FINISH = /^(SAFETY|PROHIBITED_CONTENT|BLOCKLIST|SPII|IMAGE_SAFETY)$/;
 
 const MAX_ITEMS = 10;
-const MODERATE_ITEMS = 4;
+/** Pictures looked at per sighting: every main picture, then the extra photos kept with it */
+const MODERATE_PICTURES = 16;
 const SPAM = /https?:\/\/|www\.|\b[a-z0-9-]+\.(com|net|org|xyz|io|in|co|me|link|site|shop)\b|@[a-z0-9-]+\.[a-z]{2,}|(?:\+?\d[\s-]?){10,}|\b(whatsapp|telegram|dm me|follow me|promo|discount|coupon|giveaway|buy now|free followers)\b/i;
 
 const str = (v, max) => (typeof v === 'string' ? v.replace(/\u0000/g, '').trim().slice(0, max) : '');
@@ -194,11 +196,40 @@ function callModel({ apiKey, targetHost, publicHost }, model, body) {
   });
 }
 
+/** The guide's words as the phone shows them: the marks of Markdown gone (mirrors plainText in utils.ts). */
+export function plainWords(s) {
+  return String(s ?? '')
+    .replace(/```\w*\n?/g, '').replace(/`([^`]+)`/g, '$1')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '').replace(/^\s{0,3}>\s?/gm, '').replace(/^\s*[-*+•]\s+/gm, '')
+    .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '$2')
+    .replace(/(^|[^\p{L}\p{N}*_])([*_])(?=\S)([^*_\n]*?\S)\2(?![\p{L}\p{N}])/gu, '$1$3')
+    .replace(/\*{2,}|_{3,}/g, '').trim();
+}
+/** Did the explorer change the guide's words? Formatting and spacing alone are not a change. */
+export function wordsEdited(shown, original) {
+  if (!shown || !original) return false;
+  const flat = (t) => plainWords(t).replace(/\s+/g, ' ').trim();
+  // The stored text is capped at 2000 characters, so compare no more than that
+  return flat(shown).slice(0, 1900) !== flat(original).slice(0, 1900);
+}
+
+/**
+ * The extra photos kept with an item. A combined picture sighting lists its own main picture first,
+ * so that one is left out.
+ */
+export const extraPhotosOf = (i) => (Array.isArray(i?.associatedImageUrls) ? i.associatedImageUrls : []).slice(i?.mediaType === 'image' ? 1 : 0).filter(Boolean);
+
+/** Every picture people will see in a sighting: main pictures first, then the extra photos. */
+export function picturesOf(items) {
+  return Array.from(new Set([...items.map(i => i.thumbSmallUrl || i.thumbnailUrl || i.imageUrl), ...items.flatMap(extraPhotosOf)].filter(Boolean)));
+}
+
 /** Returns { reasons: string[] } or throws when the check could not run. */
 async function moderateImages(deps, uid, items, settings) {
-  const urls = items.map(i => i.thumbSmallUrl || i.thumbnailUrl || i.imageUrl).filter(Boolean).slice(0, MODERATE_ITEMS);
+  const urls = picturesOf(items).slice(0, MODERATE_PICTURES);
   const reasons = new Set();
-  for (const url of urls) {
+  await Promise.all(urls.map(async (url) => {
     const started = Date.now();
     const img = await fetchImage(url);
     const { out, tokens, blocked } = await callModel(deps, settings.models.moderate, moderationBody(settings, img.data, img.mimeType));
@@ -206,17 +237,13 @@ async function moderateImages(deps, uid, items, settings) {
     if (blocked) {
       reasons.add('unsafe');
       logAi({ uid, task: 'moderate', model: settings.models.moderate, status: 200, ms: Date.now() - started, totalTokens: tokens || null, blockReason: blocked, flags: { unsafe: true } });
-      continue;
+      return;
     }
     if (!out) throw new Error('empty moderation answer');
-    if (out.unsafe === true) reasons.add('unsafe');
-    if (out.people) reasons.add('people');
-    if (out.faces) reasons.add('faces');
-    if (out.plates) reasons.add('plates');
-    if (out.screen) reasons.add('screen');
-    if (out.naturalSubject === false) reasons.add('notNature');
-    logAi({ uid, task: 'moderate', model: settings.models.moderate, status: 200, ms: Date.now() - started, totalTokens: tokens || null, flags: Object.fromEntries([...reasons].map(r => [r, true])) });
-  }
+    const found = [out.unsafe === true && 'unsafe', out.people && 'people', out.faces && 'faces', out.plates && 'plates', out.screen && 'screen', out.naturalSubject === false && 'notNature'].filter(Boolean);
+    found.forEach(r => reasons.add(r));
+    logAi({ uid, task: 'moderate', model: settings.models.moderate, status: 200, ms: Date.now() - started, totalTokens: tokens || null, flags: Object.fromEntries(found.map(r => [r, true])) });
+  }));
   return { reasons: [...reasons] };
 }
 
@@ -297,6 +324,17 @@ export function mountPublish(app, deps) {
     }
     if (!items.some(i => i.imageUrl || i.videoUrl || i.audioUrl)) return say(400, 'empty', 'Nothing to share.');
 
+    // The same share sent twice (a slow line, then "try again") is answered with the first one
+    const key = typeof body.shareKey === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(body.shareKey) ? body.shareKey : null;
+    const ref = key
+      ? db.collection('ecosystem_feed').doc(`s${crypto.createHash('sha256').update(`${user.uid}|${key}`).digest('hex').slice(0, 27)}`)
+      : db.collection('ecosystem_feed').doc();
+    const already = key ? await ref.get().catch(() => null) : null;
+    if (already?.exists && already.data().userId === user.uid) {
+      const p = already.data();
+      return res.json({ ok: true, id: ref.id, repeated: true, held: ['pending', 'held'].includes(p.moderation?.status), isPublic: p.isPublic === true, url: p.imageUrl || undefined, videoUrl: p.videoUrl || undefined, audioUrl: p.audioUrl || undefined });
+    }
+
     const caption = str(body.caption, 2200);
     const title = str(body.title, 200);
     const description = str(body.description, 5000);
@@ -318,8 +356,8 @@ export function mountPublish(app, deps) {
       const r = snap?.exists ? snap.data() : null;
       if (!r || r.uid !== user.uid) { i.aiResultId = null; return; }
       // Provenance: keep what the guide said and whether the explorer changed it
-      i.aiInsightEdited = Boolean(i.aiInsight && r.ecologic && i.aiInsight.trim() !== String(r.ecologic).trim());
-      if (!i.aiInsight) i.aiInsight = r.ecologic || null;
+      i.aiInsightEdited = wordsEdited(i.aiInsight, r.ecologic);
+      if (!i.aiInsight) i.aiInsight = plainWords(r.ecologic) || null;
       i.aiConfidence = r.confidence || null;
       const f = r.flags || {};
       i.aiFlags = {
@@ -417,6 +455,8 @@ export function mountPublish(app, deps) {
       reportStatus: 'safe', reportCount: 0,
       // An "Only me" save is charged to the sharing allowance only if it is shared later
       ...(wantsFeed ? {} : { privateSave: true }),
+      // The extra photos went through the image check too, so everyone may see them (older ones: the author only)
+      ...(items.some(i => extraPhotosOf(i).length) && picturesOf(items).length <= MODERATE_PICTURES ? { extrasShown: true } : {}),
       isHybrid: items.length > 1 || items.some(i => i.associatedImageUrls.length > 0),
       items: items.map(({ aiResultId, observedAt, ...rest }) => ({ ...rest, aiResultId, ...(observedAt ? { observedAt } : {}) })),
       ...(items.find(i => i.observedAt) ? { observedAt: items.find(i => i.observedAt).observedAt } : {}),
@@ -434,9 +474,8 @@ export function mountPublish(app, deps) {
     if (title) post.title = title;
     if (description) post.description = description;
 
-    const ref = db.collection('ecosystem_feed').doc();
     const batch = db.batch();
-    batch.set(ref, post);
+    batch.create(ref, post);
     if (post.isPublic) batch.set(db.doc(`feed_thumbnails/${ref.id}`), thumbnailOf(ref.id, post));
     if (held || lookLater) {
       batch.set(db.doc(`review_queue/${ref.id}`), {
@@ -454,6 +493,11 @@ export function mountPublish(app, deps) {
     try {
       await batch.commit();
     } catch (e) {
+      if (key && Number(e?.code) === 6) {
+        // The first try got there while this one was being checked
+        await charge(user.uid, counter, -1, counterLimit).catch(() => {});
+        return res.json({ ok: true, id: ref.id, repeated: true, held, isPublic: post.isPublic });
+      }
       log('error', 'publish write failed', { uid: user.uid, error: String(e.message).slice(0, 160) });
       await charge(user.uid, counter, -1, counterLimit).catch(() => {});
       return say(503, 'unavailable', 'Publishing is unavailable for a moment. Please try again.');
@@ -475,6 +519,48 @@ export function mountPublish(app, deps) {
     });
   });
 
+  // The author changes a sighting's words after sharing: its name, scientific name and their note.
+  // The same word checks as publishing; the picture, the place and the guide's record stay as they were.
+  app.post('/api/posts/:id/words', appCheckMiddleware(log, '/api/posts/words'), express.json({ limit: '16kb' }), async (req, res) => {
+    const say = (status, code, message, extra = {}) => res.status(status).json({ ok: false, code, message, ...extra });
+    const db = deps.db();
+    if (!db) return say(503, 'unavailable', 'Unavailable for a moment. Please try again.');
+    let user;
+    try { user = await verifyIdToken(String(bearer(req))); } catch { return say(401, 'auth', 'Please sign in again.'); }
+    const id = String(req.params.id || '');
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) return say(400, 'bad', 'Bad request');
+    const blocked = await gate(user, clientIp(req), { live: false }).then(b => (b && b.status === 403 ? b : null));
+    if (blocked) return say(403, 'blocked', blocked.message);
+    const settings = await getSettings();
+    const words = cleanWords(req.body);
+    const texts = [words.name, words.latin, words.caption].filter(Boolean);
+    if (textBreach(...texts)) return say(422, 'caption', settings.guidance.caption, { fix: 'text' });
+    const breach = texts.map(t => findPolicyBreach(t)).find(Boolean);
+    if (breach) return say(422, 'safety', safetyRefusal(breach), { fix: 'text', phrase: breach });
+    if (textFlags(texts, { extraWords: settings.moderationWords || [] }).length) return say(422, 'caption', settings.guidance.caption, { fix: 'text' });
+
+    const ref = db.doc(`ecosystem_feed/${id}`);
+    const thumbRef = db.doc(`feed_thumbnails/${id}`);
+    const out = await db.runTransaction(async (tx) => {
+      const [snap, thumb] = await Promise.all([tx.get(ref), tx.get(thumbRef)]);
+      const post = snap.exists ? snap.data() : null;
+      if (!post || post.userId !== user.uid) return null;
+      const patch = editedWords(post, words);
+      patch.searchTokens = searchTokensFor({ ...post, ...patch });
+      tx.update(ref, patch);
+      if (thumb.exists) {
+        const { labels, caption, title, nameSource, searchTokens, communityVerified, idAgreeCount } = { ...post, ...patch };
+        tx.update(thumbRef, Object.fromEntries(Object.entries({ labels, caption, title: title || null, nameSource, searchTokens, communityVerified, idAgreeCount }).filter(([, v]) => v !== undefined)));
+      }
+      return { patch, isPublic: post.isPublic === true };
+    }).catch((e) => { log('error', 'words write failed', { uid: user.uid, error: String(e.message).slice(0, 160) }); return undefined; });
+    if (out === undefined) return say(503, 'unavailable', 'Could not save your words just now. Please try again.');
+    if (!out) return say(404, 'missing', 'This sighting is no longer here.');
+    if (out.isPublic && 'labels' in out.patch) recomputeUserStats(db, user.uid, FieldValue).catch(e => log('warn', 'stats recount failed', { uid: user.uid, error: String(e.message).slice(0, 120) }));
+    const { searchTokens, ...shown } = out.patch;
+    res.json({ ok: true, updates: shown });
+  });
+
   // Share a journal-only sighting to the feed later (only one that passed the checks)
   app.post('/api/posts/:id/visibility', appCheckMiddleware(log, '/api/posts/visibility'), express.json({ limit: '4kb' }), async (req, res) => {
     const db = deps.db();
@@ -489,13 +575,17 @@ export function mountPublish(app, deps) {
     if (!post || post.userId !== user.uid) return res.status(404).json({ ok: false, message: 'Not found' });
     const makePublic = req.body?.isPublic === true;
     let recheck = null;
+    // An edited first picture: the sighting's own full-size copy follows it (the phone may only change the item's)
+    const first = Array.isArray(post.items) && post.items[0]?.mediaType === 'image' ? post.items[0] : null;
+    const fullSize = post.moderation?.status === 'edited' && first?.originalImageUrl && first.originalImageUrl !== post.originalImageUrl && ownMedia(first.originalImageUrl, user.uid, ['snapshots'])
+      ? { originalImageUrl: first.originalImageUrl, associatedImageUrls: (first.associatedImageUrls || []).filter(u => ownMedia(u, user.uid, ['snapshots'])).slice(0, 8) } : {};
     const teen = makePublic ? teenPolicy(await graduateIfDue(db, user.uid, (await db.doc(`users/${user.uid}`).get().catch(() => null))?.data() || {})) : { teen: false };
     if (makePublic && teen.teen && !teen.approved) return res.status(403).json({ ok: false, code: 'guardian', message: 'Sharing opens once a grown-up says yes. Your sighting is safe in your journal.' });
     if (makePublic) {
       // Every picture, clip and sound must still be the explorer's own upload
       const urls = [post, ...(Array.isArray(post.items) ? post.items : [])].flatMap(i => [
         [i?.imageUrl, ['snapshots']], [i?.thumbnailUrl, ['snapshots', 'videos']], [i?.thumbSmallUrl, ['snapshots', 'videos']],
-        [i?.posterUrl, ['videos']], [i?.videoUrl, ['videos']], [i?.audioUrl, ['audio', 'videos']]]);
+        ...extraPhotosOf(i).map(u => [u, ['snapshots']]), [i?.posterUrl, ['videos']], [i?.videoUrl, ['videos']], [i?.audioUrl, ['audio', 'videos']]]);
       if (!urls.every(([u, kinds]) => ownMedia(u, user.uid, kinds))) {
         return res.status(400).json({ ok: false, message: 'This sighting has media from outside NatureGram, so it can only stay in your journal.' });
       }
@@ -504,7 +594,9 @@ export function mountPublish(app, deps) {
       // The picture changed after publishing: check it again before it rejoins the feed
       const settings = await getSettings();
       try {
-        const { reasons } = await moderateImages(deps, user.uid, [post], settings);
+        // Every picture as it is now: the edited one may have an older small copy beside it
+        const now = [post, ...(Array.isArray(post.items) ? post.items : [])];
+        const { reasons } = await moderateImages(deps, user.uid, [...now, ...now.flatMap(i => [{ imageUrl: i.imageUrl }, { imageUrl: i.thumbnailUrl }])], settings);
         const unsafe = reasons.filter(r => SAFETY_REASONS.includes(r));
         if (unsafe.length) {
           // Not something the explorer can crop away: the admin decides
@@ -541,7 +633,7 @@ export function mountPublish(app, deps) {
     const batch = db.batch();
     // A teen's sighting joins the feed without its place
     const hidePlace = makePublic && teen.teen ? { showLocation: false, locationArea: '' } : {};
-    batch.update(ref, { ...(recheck ? { isPublic: true, moderation: recheck } : { isPublic: makePublic }), ...hidePlace, ...(chargedShare ? { privateSave: false } : {}) });
+    batch.update(ref, { ...(recheck ? { isPublic: true, moderation: recheck } : { isPublic: makePublic }), ...fullSize, ...hidePlace, ...(chargedShare ? { privateSave: false } : {}) });
     if (makePublic) batch.set(db.doc(`feed_thumbnails/${id}`), thumbnailOf(id, { ...post, ...hidePlace, isPublic: true }));
     else batch.delete(db.doc(`feed_thumbnails/${id}`));
     try {
@@ -556,6 +648,48 @@ export function mountPublish(app, deps) {
     res.json({ ok: true, isPublic: makePublic });
   });
 }
+
+/** The words of an edit, trimmed to size. A part that wasn't sent is left alone (undefined). */
+export function cleanWords(body) {
+  const b = body && typeof body === 'object' ? body : {};
+  const part = (v, max) => (typeof v === 'string' ? str(v, max) : undefined);
+  const item = Number.isInteger(b.item) && b.item >= 0 && b.item < MAX_ITEMS ? b.item : 0;
+  return { item, name: part(b.name, 80), latin: part(b.latin, 80), caption: part(b.caption, 2200) };
+}
+
+/**
+ * What an edit changes on a stored sighting. Names after the first two ("Also in view") are kept.
+ * A new name is the explorer's own: other explorers' agreement was with the old one, so it starts again.
+ */
+export function editedWords(post, { item = 0, name, latin, caption }) {
+  const patch = {};
+  if (caption !== undefined) patch.caption = caption || null;
+  if (name === undefined && latin === undefined) return patch;
+  const items = Array.isArray(post.items) ? post.items.map(i => ({ ...i })) : [];
+  const target = items[item] || items[0] || null;
+  const before = ((target ? target.labels : post.labels) || []).map(l => String(l || '').trim()).filter(Boolean);
+  const hadLatin = !!before[1] && /^[A-Z][a-z]+ [a-z]+/.test(before[1]);
+  const newName = name !== undefined && name ? name : before[0] || '';
+  const newLatin = latin !== undefined ? latin : (hadLatin && newName === before[0] ? before[1] : '');
+  const labels = Array.from(new Set([newName, newLatin, ...before.slice(hadLatin ? 2 : 1)].filter(Boolean))).slice(0, 12);
+  if (JSON.stringify(labels) === JSON.stringify(before)) return patch;
+  const renamed = sameWord(newName) !== sameWord(before[0]);
+  if (target) {
+    target.labels = labels;
+    target.humanDelta = true;
+    if (renamed) target.nameSource = nameSourceOf(target, target.aiProposedLabels) || 'explorer';
+    patch.items = items;
+    patch.labels = Array.from(new Set(items.flatMap(i => i.labels || []))).slice(0, 20);
+  } else patch.labels = labels;
+  patch.humanDelta = true;
+  if (post.title && before[0] && sameWord(post.title) === sameWord(before[0])) patch.title = newName;
+  if (renamed && (!target || target === items[0])) {
+    patch.nameSource = target?.nameSource || 'explorer';
+    if (post.communityVerified === true || post.idAgreeCount) Object.assign(patch, { communityVerified: false, idAgreeCount: 0 });
+  }
+  return patch;
+}
+const sameWord = (s) => String(s || '').trim().toLowerCase();
 
 export function thumbnailOf(id, post) {
   return {

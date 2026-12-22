@@ -1,3 +1,4 @@
+import { slidesOf } from '../services/slides';
 import React, { useState, useEffect, useRef } from 'react';
 import { PressingLoader } from './SkeletonPost';
 import PlayableVideo, { PlayableAudio } from './PlayableVideo';
@@ -22,7 +23,9 @@ const SharedPostView: React.FC<SharedPostViewProps> = ({ postId, onGoToApp, onOp
   const [post, setPost] = useState<CommunityPost | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
-  const [activeItemIndex, setActiveItemIndex] = useState(0);
+  const [activeSlide, setActiveSlide] = useState(0);
+  const slides = slidesOf(post, userMode?.userId);
+  const activeItemIndex = slides[activeSlide]?.index ?? 0;
 
   const mediaScrollRef = useRef<HTMLDivElement>(null);
   const isScrollingRef = useRef(false);
@@ -34,8 +37,8 @@ const SharedPostView: React.FC<SharedPostViewProps> = ({ postId, onGoToApp, onOp
       const width = container.clientWidth;
       if (width > 0) {
           const index = Math.round(scrollLeft / width);
-          if (index !== activeItemIndex && index >= 0 && index < (post?.items?.length || 0)) {
-              setActiveItemIndex(index);
+          if (index !== activeSlide && index >= 0 && index < slides.length) {
+              setActiveSlide(index);
           }
       }
   };
@@ -48,7 +51,7 @@ const SharedPostView: React.FC<SharedPostViewProps> = ({ postId, onGoToApp, onOp
               left: index * width,
               behavior: 'smooth'
           });
-          setActiveItemIndex(index);
+          setActiveSlide(index);
           setTimeout(() => {
               isScrollingRef.current = false;
           }, 400);
@@ -59,7 +62,7 @@ const SharedPostView: React.FC<SharedPostViewProps> = ({ postId, onGoToApp, onOp
     if (mediaScrollRef.current) {
       mediaScrollRef.current.scrollLeft = 0;
     }
-    setActiveItemIndex(0);
+    setActiveSlide(0);
   }, [post]);
 
   useEffect(() => {
@@ -134,16 +137,21 @@ const SharedPostView: React.FC<SharedPostViewProps> = ({ postId, onGoToApp, onOp
           </div>
 
           <div className="flex-1 relative bg-stone-950 flex flex-col justify-center min-h-[48dvh] md:min-h-screen group/media overflow-hidden">
-              {post.items && post.items.length > 1 ? (
+              {slides.length > 1 ? (
                   <>
                       <div
                           ref={mediaScrollRef}
                           onScroll={handleMediaScroll}
+                          tabIndex={0}
+                          role="group"
+                          aria-label={`Pictures in this sighting, ${slides.length}`}
                           className="flex flex-row overflow-x-auto snap-x snap-mandatory scroll-smooth no-scrollbar w-full h-full relative"
                       >
-                          {post.items.map((item, index) => (
+                          {slides.map(({ item, photo }, index) => (
                               <div key={index} className="w-full h-full shrink-0 snap-center flex items-center justify-center relative p-4 bg-transparent select-none">
-                                  {item.mediaType === 'video' ? (
+                                  {photo ? (
+                                      <img src={photo} loading="lazy" alt={item.labels?.[0] ? `${item.labels[0]}, another photo` : 'Another photo of this sighting'} draggable={canDownload} onContextMenu={(e) => { if (!canDownload) e.preventDefault(); }} className="max-w-full max-h-full object-contain rounded-md" />
+                                  ) : item.mediaType === 'video' ? (
                                        <PlayableVideo
                                            src={item.videoUrl!}
                                            streamUrl={(item as any).streamUrl}
@@ -176,32 +184,34 @@ const SharedPostView: React.FC<SharedPostViewProps> = ({ postId, onGoToApp, onOp
                       </div>
 
                       {/* Hover Arrow Controllers */}
-                      {activeItemIndex > 0 && (
+                      {activeSlide > 0 && (
                           <button
-                              onClick={(e) => { e.stopPropagation(); scrollToItem(activeItemIndex - 1); }} aria-label="Previous"
-                              className="absolute left-4 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-black/40 backdrop-blur-md text-white flex items-center justify-center opacity-0 group-hover/media:opacity-100 transition-opacity z-[175] active:scale-95 pointer-events-auto"
+                              onClick={(e) => { e.stopPropagation(); scrollToItem(activeSlide - 1); }} aria-label="Previous"
+                              className="absolute left-4 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-black/40 backdrop-blur-md text-white flex items-center justify-center opacity-80 hover:opacity-100 transition-opacity z-[175] active:scale-95 pointer-events-auto"
                           >
                               <Glyph name="chevronLeft" size={20} />
                           </button>
                       )}
 
-                      {activeItemIndex < post.items.length - 1 && (
+                      {activeSlide < slides.length - 1 && (
                           <button
-                              onClick={(e) => { e.stopPropagation(); scrollToItem(activeItemIndex + 1); }} aria-label="Next"
-                              className="absolute right-4 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-black/40 backdrop-blur-md text-white flex items-center justify-center opacity-0 group-hover/media:opacity-100 transition-opacity z-[175] active:scale-95 pointer-events-auto"
+                              onClick={(e) => { e.stopPropagation(); scrollToItem(activeSlide + 1); }} aria-label="Next"
+                              className="absolute right-4 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-black/40 backdrop-blur-md text-white flex items-center justify-center opacity-80 hover:opacity-100 transition-opacity z-[175] active:scale-95 pointer-events-auto"
                           >
                               <Glyph name="chevronRight" size={20} />
                           </button>
                       )}
 
                       {/* Subtle Overlay Dots Indicator */}
-                      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex gap-1.5 z-[175] py-1 px-2.5 rounded-full bg-black/20 backdrop-blur-sm">
-                          {post.items.map((_, index) => (
+                      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex gap-0.5 z-[175] px-1 rounded-full bg-black/20 backdrop-blur-sm">
+                          {slides.map((_, index) => (
                               <button
                                   key={index}
                                   onClick={() => scrollToItem(index)}
-                                  className={`w-1.5 h-1.5 rounded-full transition-all duration-300 ${index === activeItemIndex ? 'bg-white scale-110 opacity-100' : 'bg-white/40 hover:bg-white/60 opacity-30'}`}
-                              />
+                                  aria-label={`Show picture ${index + 1} of ${slides.length}`}
+                                  aria-current={index === activeSlide}
+                                  className="w-6 h-6 flex items-center justify-center"
+                              ><span className={`block w-2 h-2 rounded-full ${index === activeSlide ? 'bg-white' : 'bg-white/50'}`} /></button>
                           ))}
                       </div>
                   </>

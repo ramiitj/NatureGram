@@ -484,7 +484,7 @@ const Monitor: React.FC<{ openUser: (uid: string) => void }> = ({ openUser }) =>
         </div>}>
           <p className="text-xs text-stone-500 mb-2">One line per call: who, what, how big, how long, and anything unusual (shaded). Content is never stored. Kept 30 days.</p>
           {!loaded ? <Loading /> : rows.length === 0 ? <Quiet glyph="guide">No calls to show here yet.</Quiet> : (
-            <div className="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0">
+            <div tabIndex={0} role="region" aria-label="Table, scrolls sideways" className="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0">
               <table className="w-full text-xs text-stone-800">
                 <thead><tr className="text-left"><th className={TH}>When</th><th className={TH}>Explorer</th><th className={TH}>Task</th><th className={TH}>Status</th><th className={`${TH} text-right`}>Time (ms)</th><th className={`${TH} text-right`}>Tokens</th><th className={TH}>Ended</th><th className={TH}>Flags</th></tr></thead>
                 <tbody>
@@ -511,7 +511,7 @@ const Monitor: React.FC<{ openUser: (uid: string) => void }> = ({ openUser }) =>
         !usage ? <Loading label="Counting today's usage" /> : (
           <Card title={`${usage.explorers} explorers used something today (${usage.day})`}>
             {usage.items.length === 0 ? <Quiet glyph="tracks">No one has used the guide yet today.</Quiet> : (
-              <div className="overflow-x-auto">
+              <div tabIndex={0} role="region" aria-label="Table, scrolls sideways" className="overflow-x-auto">
                 <table className="w-full text-sm text-stone-800">
                   <thead><tr className="text-left"><th className={TH}>Explorer</th><th className={`${TH} text-right`}>Identifications</th><th className={`${TH} text-right`}>Other AI</th><th className={`${TH} text-right`}>Live min</th><th className={`${TH} text-right`}>Shared</th></tr></thead>
                   <tbody>{usage.items.map((u: any) => (
@@ -1048,7 +1048,7 @@ const DataExplorer: React.FC = () => {
       <div className="grid lg:grid-cols-2 gap-4">
         <Card title={<span className="tabular-nums">{items.length} documents</span>}>
           {items.length === 0 ? <Quiet glyph="notebook">No documents to show.</Quiet> : (
-            <div className="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0">
+            <div tabIndex={0} role="region" aria-label="Table, scrolls sideways" className="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0">
               <table className="w-full text-xs text-stone-800">
                 <thead><tr className="text-left"><th className={TH}>id</th>{columns.map(c => <th key={c} className={TH}>{c}</th>)}</tr></thead>
                 <tbody>{items.map(it => (

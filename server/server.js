@@ -30,6 +30,7 @@ import { governLiveSetup, governGenerateRequest, governGenerateBody, modelFor, f
 import { initSettings, getFlags, getSettings, ipBlocked } from './settings.js';
 import { initLedger, charge, record, usageFor, globalTokensToday, addGlobalTokens, logAi, isSuspended, storeHealth, RESET_WORDS, nextReset } from './ledger.js';
 import { mountPublish } from './publish.js';
+import { mountUsernames } from './usernames.js';
 import { mountAdmin } from './admin.js';
 import { initLeases, acquire as acquireLease, hold as holdLease, leaseHealth } from './liveLeases.js';
 import { appCheckVerdict, appCheckStats, splitWsAppCheck } from './appCheck.js';
@@ -394,7 +395,7 @@ async function startServer() {
       return res.status(403).json({ error: 'Host not allowed' });
     }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20_000);
+    let timer = setTimeout(() => controller.abort(), 20_000);
     try {
       const upstream = await fetch(target, {
         signal: controller.signal,
@@ -409,17 +410,22 @@ async function startServer() {
         return res.status(415).json({ error: 'Unsupported media type' });
       }
       const len = Number(upstream.headers.get('content-length') || 0);
-      const MAX = 40 * 1024 * 1024;
+      const MAX = 100 * 1024 * 1024; // the largest clip the app accepts (storage.rules)
       if (len > MAX) return res.status(413).json({ error: 'Media too large' });
       res.setHeader('Content-Type', type);
       res.setHeader('Cache-Control', 'public, max-age=86400');
       res.setHeader('Content-Disposition', 'inline');
-      if (len) res.setHeader('Content-Length', String(len));
+      // Cloud Run refuses a declared length over 32 MB; longer clips are sent in chunks
+      if (len && len < 30 * 1024 * 1024) res.setHeader('Content-Length', String(len));
       let sent = 0;
       for await (const chunk of upstream.body) {
+        // A long clip on a slow line may take minutes; only a stall ends it
+        clearTimeout(timer);
+        timer = setTimeout(() => { controller.abort(); res.destroy(); }, 60_000);
         sent += chunk.length;
         if (sent > MAX) { res.destroy(); return; }
-        if (!res.write(chunk)) await new Promise(r => res.once('drain', r));
+        if (res.destroyed) { controller.abort(); return; } // they closed the page
+        if (!res.write(chunk)) await new Promise(r => { res.once('drain', r); res.once('close', r); });
       }
       res.end();
     } catch (e) {
@@ -859,6 +865,7 @@ ${byline ? `<p class="by">${e(byline)}</p>` : ''}
   });
 
   mountPublish(app, { verifyIdToken, bearer, gate, clientIp, log, db: () => firestoreDb, apiKey: API_KEY, targetHost: TARGET_HOST, publicHost: PUBLIC_HOST });
+  mountUsernames(app, { verifyIdToken, bearer, log, db: () => firestoreDb });
   mountGuardian(app, { verifyIdToken, bearer, clientIp, log, db: () => firestoreDb, auth: () => getAuth(), theme: () => shareTheme() });
   mountAdmin(app, { verifyIdToken, bearer, clientIp, log, db: () => firestoreDb, auth: () => getAuth(),
     status: () => ({ appCheck: appCheckStats(), leases: leaseHealth(), liveDirect: LIVE_DIRECT_TOKENS, moderationFailOpen: process.env.MODERATION_FAIL_OPEN !== 'false' }) });

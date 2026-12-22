@@ -284,6 +284,7 @@ const Reels: React.FC<Props> = ({ currentUserMode, onOpenPost, onRequireAccount,
   const firstEnd = extra === 0;
 
   return (
+    <>
     <div className="fixed inset-0 z-[45] bg-black text-white">
       <header className="absolute top-0 inset-x-0 z-20 flex items-start justify-between px-4 md:px-8 lg:pl-28 land:pl-24 pt-[calc(env(safe-area-inset-top)+0.5rem)] pb-8 bg-gradient-to-b from-black/40 to-transparent">
         {/* Moments is where explorers arrive; the bottom bar is the way on, so there is no back arrow */}
@@ -458,6 +459,8 @@ const Reels: React.FC<Props> = ({ currentUserMode, onOpenPost, onRequireAccount,
         </div>
       )}
 
+    </div>
+      {/* Outside the screening (which sits under the menu bar), so these open above the bar */}
       {sharing && (
         <React.Suspense fallback={null}>
           <ShareSheet
@@ -472,7 +475,7 @@ const Reels: React.FC<Props> = ({ currentUserMode, onOpenPost, onRequireAccount,
         onOpen={() => { const id = moreFor.id; setMoreFor(null); onOpenPost(id); }}
         onReport={() => { const p = moreFor; setMoreFor(null); report(p); }} />}
       {reporting && <ReportSheet target={reporting} what="this moment" onClose={() => setReporting(null)} surface="moments" />}
-    </div>
+    </>
   );
 };
 

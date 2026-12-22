@@ -211,7 +211,8 @@ const GuardianConsent: React.FC<{ token?: string }> = ({ token: given }) => {
   }
 
   return (
-    <div className="min-h-[100dvh] bg-day-bg text-text-main">
+    // The page itself never scrolls (the app shell is fixed), so this one scrolls inside
+    <div className="h-[100dvh] overflow-y-auto overscroll-contain bg-day-bg text-text-main">
       <div className="mx-auto max-w-3xl px-6 md:px-12 pt-6 md:pt-8 pb-16 flex flex-col gap-10 ng-rise">
         <Mark />
         {main}

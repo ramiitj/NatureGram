@@ -212,8 +212,8 @@ const MountedPhoto: React.FC<{ c: Capture; tilt: number; pencil: boolean; onClic
 const EntryView: React.FC<{ e: Entry; onOpen: (p: CommunityPost) => void; index: number }> = ({ e, onOpen, index }) => {
   const label = e.species || 'this sighting';
   return (
-    <li className={`flex gap-5 py-5 ${e.isPrivate ? 'pl-4 border-l border-dashed border-stone-300' : ''}`}>
-      <div className="flex flex-wrap gap-2 items-start content-start self-start max-w-[45%] sm:max-w-[220px]">
+    <li className={`flex ${e.captures.length > 1 ? 'flex-col sm:flex-row gap-3 sm:gap-5' : 'gap-5'} py-5 ${e.isPrivate ? 'pl-4 border-l border-dashed border-stone-300' : ''}`}>
+      <div className="flex flex-wrap gap-2 items-start content-start self-start sm:max-w-[220px]">
         {e.captures.slice(0, 4).map((c, i) => (
           <MountedPhoto key={i} c={c} tilt={((index + i) % 3 - 1) * 1.2} pencil={e.isPrivate} onClick={() => onOpen(e.post)} label={c.label || label} />
         ))}

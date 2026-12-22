@@ -276,11 +276,16 @@ export async function deleteAccountData({ db, auth, bucket, log = () => {} }, ui
       const snap = await db.collection('guardian_consents').where('parentUid', '==', uid).limit(100).get();
       for (const c of snap.docs) {
         const teenUid = c.id;
+        for (;;) {
+          const shared = await db.collection('ecosystem_feed').where('userId', '==', teenUid).where('isPublic', '==', true).limit(200).get();
+          if (shared.empty) break;
+          const hide = db.batch();
+          shared.docs.forEach(d => { hide.update(d.ref, { isPublic: false }); hide.delete(db.doc(`feed_thumbnails/${d.id}`)); });
+          await hide.commit();
+        }
         const batch = db.batch();
         batch.set(c.ref, { status: 'withdrawn', parentUid: FieldValue.delete(), withdrawnAt: FieldValue.serverTimestamp(), history: FieldValue.arrayUnion({ event: 'guardian-account-deleted', at: new Date() }) }, { merge: true });
         batch.set(db.doc(`users/${teenUid}`), { guardian: { status: 'withdrawn', withdrawnAt: FieldValue.serverTimestamp() } }, { merge: true });
-        const shared = await db.collection('ecosystem_feed').where('userId', '==', teenUid).where('isPublic', '==', true).limit(400).get();
-        shared.docs.forEach(d => { batch.update(d.ref, { isPublic: false }); batch.delete(db.doc(`feed_thumbnails/${d.id}`)); });
         batch.set(db.collection(`users/${teenUid}/notifications`).doc(), {
           type: 'system', senderId: 'naturegram', senderName: 'NatureGram', isRead: false, timestamp: FieldValue.serverTimestamp(),
           message: 'The grown-up who said yes has closed their account, so your field page is private again. Ask a parent or guardian to say yes again to share.',
@@ -293,6 +298,7 @@ export async function deleteAccountData({ db, auth, bucket, log = () => {} }, ui
     // 9. The profile and every private sub-collection, naturalist memories
     await mark('profile');
     await db.doc(`naturalist_memories/${uid}`).delete();
+    done('usernames', await drain(db, db.collection('usernames').where('uid', '==', uid)));
     await db.recursiveDelete(db.doc(`users/${uid}`));
     done('profile', 1);
 

@@ -118,6 +118,12 @@ const AuthModal: React.FC<AuthModalProps> = ({ onClose, onSuccess, inline, initi
         setTooYoung(true);
         return;
       }
+      if (username) {
+        setLoading(true);
+        const check = await FirebaseService.usernameFree(username);
+        setLoading(false);
+        if (check && !check.free) { setStep('form'); fail(check.message || 'That username is taken. Please choose another.'); return; }
+      }
       const age = ageFrom(Number(birthMonth), Number(birthYear));
       if (age < 18 && adultOnly) { fail('To give consent for an explorer you need to be 18 or older.'); return; }
       if (age < 18 && step === 'form') { setStep('guardian'); return; }
@@ -168,7 +174,7 @@ const AuthModal: React.FC<AuthModalProps> = ({ onClose, onSuccess, inline, initi
     : mode === 'signup' ? 'Create account'
     : mode === 'login' ? 'Log in' : 'Reset password';
   // The reason was written for the mode we opened in ("Create an account to comment"), so it isn't repeated after switching
-  const subtitle = blocked ? '' : teenStep ? (step === 'guardian' ? 'One more step, because you\'re under 18.' : 'It stays private until your grown-up says yes.') : (reason && mode === initialMode ? reason : '') || (
+  const subtitle = blocked ? '' : teenStep ? (step === 'guardian' ? 'One more step.' : 'It stays private until your grown-up says yes.') : (reason && mode === initialMode ? reason : '') || (
     mode === 'signup' ? (isGuest ? 'What you found as a guest comes with you.' : '')
     : mode === 'login' ? '' : 'We\'ll email you a link to choose a new one.');
   // The threshold panel: what you're joining (sign-up), or who keeps the notebook this fortnight (log in)
@@ -374,7 +380,7 @@ const AuthModal: React.FC<AuthModalProps> = ({ onClose, onSuccess, inline, initi
             <>Have an account? <button type="button" onClick={() => switchMode('login')} className={linkBtn}>Log in</button></>
           )}
         </div>
-        {mode === 'signup' && (
+        {mode === 'signup' && !blocked && (
           <p className="mt-2 text-xs text-stone-500 text-center leading-relaxed">
             By creating an account you agree to our <a href="/terms.html" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-stone-800">Terms</a> and <a href="/privacy.html" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-stone-800">Privacy Policy</a>, and confirm you are 13 or older.
           </p>

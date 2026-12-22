@@ -210,6 +210,9 @@ export function governLiveSetup(msg, settings) {
   for (const [k, v] of Object.entries(src.generationConfig || src.generation_config || {})) if (LIVE_GEN_KEYS.has(k)) gen[k] = v;
   if (typeof gen.temperature === 'number') gen.temperature = Math.min(1, Math.max(0, gen.temperature));
   setup.generationConfig = gen;
+  // The words of both sides, for the captions and the transcript button
+  setup.inputAudioTranscription = {};
+  setup.outputAudioTranscription = {};
 
   return { setup };
 }
