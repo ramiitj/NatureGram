@@ -12,7 +12,8 @@ Settings, switches and one-off jobs for running NatureGram. Deployment steps are
 | `APPCHECK_ENFORCE` | unset (monitoring) | `true` refuses AI, publishing and live calls without a valid App Check token. Leave unset until the counts under Admin → Audit & security show almost every call verified, and never while native apps ship without an App Check provider. |
 | `LIVE_GLOBAL_MAX_CONCURRENT` | `0` (no cap) | Live sessions open at once across all explorers and all server instances (shared leases). |
 | `QUOTA_MAX_CONCURRENT_LIVE` | `1` | Existing: live sessions per explorer. Now enforced across instances through `live_leases`. |
-| `LIVE_DIRECT_TOKENS` | unset (off) | `true` lets the app connect to Gemini Live directly with one-use ephemeral tokens instead of streaming through the server. Needs the server to reach Firestore (minutes are charged from shared records); without it the app keeps using the proxy. |
+| `CARRY_SALT` | the Gemini key | Secret used to scramble the email of a deleted account until the month ends. Set it if the Gemini key may be rotated mid-month. |
+| `ADMIN_EMAIL` | the admin's address | Gets one letter when AI spending passes 80% of the month's ceiling. |
 | `MODERATION_FAIL_OPEN` | `true` | When the publish image check errors, publish anyway and queue the sighting for an after-the-fact look. `false` holds it until reviewed (the previous behaviour). |
 | `DWC_CONTACT_EMAIL` | unset | Contact address written into `eml.xml` in the Darwin Core export. |
 | `RESEND_API_KEY` | unset (no mail) | Sends NatureGram's own letters through [Resend](https://resend.com) (`server/mailer.js`): today the parent's consent letter for a teenage explorer. Without it the teen is given the link to pass on themselves through the share sheet, so teen sign-up still works. |
@@ -41,7 +42,11 @@ Do not enable App Check *enforcement for Firestore* in the Firebase console at t
 ## Live sessions
 - `live_leases` holds one document per open live session. Add a **TTL policy** on `live_leases.expireAt` (Firestore → TTL) so documents left by crashed instances are removed automatically.
 - If the server's service account cannot read Firestore (`PERMISSION_DENIED` in logs), live still works with per-instance limits; Admin → Audit & security shows "this server counts on its own". Fix by setting `FIREBASE_SERVICE_ACCOUNT` or granting the runtime account *Cloud Datastore User*.
-- Direct mode (`LIVE_DIRECT_TOKENS=true`): the app calls `GET /api/live/config`, then `POST /api/live/token`, connects to Gemini's constrained endpoint, heartbeats `POST /api/live/heartbeat` every 30 s and reports `POST /api/live/end`. Any instance charges sessions that never reported an end (the token's full lifetime) every two minutes. Flip it off at any time; open sessions finish on their token.
+
+## AI spending
+- Admin → Overview shows this month's rupees against the ceiling for everyone; Admin → AI monitor → *This month by explorer* lists accounts by cost.
+- Rupees are worked out from the token counts Google returns with every answer, using the prices under AI governance → Models. Change those prices (and the review date) whenever Google changes its own.
+- Try the naming model on your own photos: `GEMINI_API_KEY=… node scripts/test-naming.mjs <folder>` (one folder per species; see the top of the file).
 
 ## Moderation
 - Admin → Review → *Moderation queue* lists sightings held by the safety check, privacy reviews, sightings published while the image check was down, and field notes held by the word check.

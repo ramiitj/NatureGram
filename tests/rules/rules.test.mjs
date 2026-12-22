@@ -43,6 +43,10 @@ await t('anyone reads flags', assertSucceeds(getDoc(doc(G, 'app_config/flags')))
 await t('participant reports a letter', assertSucceeds(addDoc(collection(A, 'letter_reports'), { cid: 'alice_bob', reporterId: 'alice', reason: 'spam', status: 'open' })));
 await t('outsider cannot report others letters', assertFails(addDoc(collection(G, 'letter_reports'), { cid: 'alice_bob', reporterId: 'g1', reason: 'spam', status: 'open' })));
 await t('cannot read usage', assertFails(getDoc(doc(A, 'ai_usage/alice_2026-11-09'))));
+for (const path of ['ai_month/alice_2026-12', 'ai_carry/x', 'ai_net/x_2026-12', 'species_facts/x']) {
+  await t(`cannot read ${path}`, assertFails(getDoc(doc(A, path))));
+  await t(`cannot write ${path}`, assertFails(setDoc(doc(A, path), { talks: 0, namings: 0, shares: 0 })));
+}
 await t('message send ok', assertSucceeds(addDoc(collection(A, 'conversations/alice_bob/messages'), { senderId: 'alice', text: 'hi' })));
 // One true count: stats belong to the server
 const carol = env.authenticatedContext('carol', { email: 'c@x.com', email_verified: true, firebase: { sign_in_provider: 'password' } });

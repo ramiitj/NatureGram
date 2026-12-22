@@ -18,7 +18,8 @@
  *   5. follows both ways (with the other explorer's counter)
  *   6. letters: every conversation they are part of, with all its messages; reports about those
  *      conversations stay, marked closed
- *   7. the guide's answers (ai_results), AI activity and usage lines, feedback, live leases, reports
+ *   7. the guide's answers (ai_results), AI activity and usage lines (this month's counts are kept under
+ *      a scrambled email until the month ends: server/monthly.js), feedback, live leases, reports
  *      they filed (reports about them are closed)
  *   8. guardian records: their consent record and parent links; teens whose consent they gave go back
  *      to a private notebook, as when a parent withdraws
@@ -32,6 +33,7 @@
  */
 import crypto from 'crypto';
 import { rateLimit } from 'express-rate-limit';
+import { keepForRejoin } from './monthly.js';
 import { FieldValue, FieldPath } from 'firebase-admin/firestore';
 
 export const RECENT_LOGIN_SECONDS = 10 * 60;
@@ -259,6 +261,10 @@ export async function deleteAccountData({ db, auth, bucket, log = () => {} }, ui
     done('aiResults', await drain(db, db.collection('ai_results').where('uid', '==', uid)));
     done('aiLog', await drain(db, db.collection('ai_log').where('uid', '==', uid)));
     done('aiUsage', await drain(db, byIdPrefix(db, 'ai_usage', `${uid}_`)));
+    // This month's counts stay under a scrambled form of the email until the month ends, so that leaving
+    // and rejoining doesn't start a new allowance
+    if (await keepForRejoin(db, uid, (await auth.getUser(uid).catch(() => null))?.email)) done('monthKept', 1);
+    done('aiMonth', await drain(db, db.collection('ai_month').where('uid', '==', uid)));
     done('aiFeedback', await drain(db, db.collection('ai_feedback').where('userId', '==', uid)));
     done('liveLeases', await drain(db, db.collection('live_leases').where('uid', '==', uid)));
     done('reviewQueue', await drain(db, db.collection('review_queue').where('userId', '==', uid)));

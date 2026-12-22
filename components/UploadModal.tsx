@@ -2,8 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { PressingLoader } from './SkeletonPost';
 import { Snapshot } from '../types.ts';
 import { GenAiService, tooLargeToAnalyse } from '../services/genAiService.ts';
-import { RateLimitService, IDENTIFICATIONS_USED_MESSAGE } from '../services/rateLimitService.ts';
-import { getMyAllowance } from '../services/firebaseService.ts';
+import { useMyMonth } from '../services/monthly.ts';
 import { useBackToClose } from '../services/overlayStack';
 import { coarsenCoordinate, canCleanImage, UNCLEANABLE_IMAGE_MESSAGE, prepareMediaFile, MEDIA_ACCEPT } from '../utils';
 import Glyph from './Glyph';
@@ -169,7 +168,10 @@ const UploadModal: React.FC<UploadModalProps> = ({
   const canStitch = items.length > 1 && clipCount <= 1;
   const [uploadError, setUploadError] = useState<string | null>(null);
   /** Why the guide can't look today (allowance used); naming them yourself still works */
-  const [guideBlocked, setGuideBlocked] = useState<string | null>(null);
+  // What is left this month, read as the sheet opens: said before anything is sent
+  const { month } = useMyMonth(isOpen);
+  /** When there are fewer namings than files: the ones the explorer picked for the guide */
+  const [picked, setPicked] = useState<Set<string> | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   // Closing while the guide is still looking drops its answer instead of opening review later
   const cancelledRef = useRef(false);
@@ -177,18 +179,28 @@ const UploadModal: React.FC<UploadModalProps> = ({
   const handleClose = () => { if (isProcessing) cancelledRef.current = true; setIsProcessing(false); onClose(); };
   const { close } = useBackToClose(isOpen, handleClose);
 
-  // Say up front when today's identifications are used, before anything is chosen
-  useEffect(() => {
-    if (!isOpen) return;
-    cancelledRef.current = false;
-    let alive = true;
-    getMyAllowance().then(a => {
-      if (alive && a?.identifications && a.identifications.used >= a.identifications.limit) setGuideBlocked(IDENTIFICATIONS_USED_MESSAGE);
-    }).catch(() => {});
-    return () => { alive = false; };
-  }, [isOpen]);
+  useEffect(() => { if (isOpen) { cancelledRef.current = false; setPicked(null); } }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const together = shouldStitch && canStitch && items.length > 1;
+  const left = month ? month.namings.left : null;
+  const nameable = items.filter(i => !i.tooLarge);
+  const mustChoose = !together && left !== null && left > 0 && nameable.length > left;
+  const chosenIds = new Set(mustChoose ? (picked ? nameable.filter(i => picked.has(i.id)) : nameable).slice(0, left!).map(i => i.id) : nameable.map(i => i.id));
+  const toggleChosen = (id: string) => {
+    const next = new Set(chosenIds);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    setPicked(next);
+  };
+  const uses = together ? (nameable.length ? 1 : 0) : chosenIds.size;
+  const noneLeft = left === 0;
+  const allowanceLine = !month ? null
+    : noneLeft ? (month.guest
+      ? `You've used your ${month.namings.limit} guest namings this month. A free account gives you ${month.memberNamings}. You can still name these yourself.`
+      : `You've used this month's ${month.namings.limit} namings. They're back on ${month.resetsOn}. You can still save these and name them yourself.`)
+    : mustChoose ? `You have ${left} naming${left === 1 ? '' : 's'} left this month. Choose which your guide looks at.`
+    : uses ? `This uses ${uses} of your ${left} naming${left === 1 ? '' : 's'} left this month.` : null;
 
   const validateAndAddFiles = async (files: FileList | File[]) => {
     setUploadError(null);
@@ -303,8 +315,6 @@ const UploadModal: React.FC<UploadModalProps> = ({
   /** useGuide: the guide looks at them (an AI identification); otherwise the explorer names them in review. */
   const handleProcess = async (useGuide: boolean) => {
     if (items.length === 0) return;
-    // The real daily allowance is kept by the server (it answers with its own message when used up);
-    // a second count on this device only blocked people early, so it no longer stops anything
     cancelledRef.current = false;
 
     setIsProcessing(true);
@@ -359,7 +369,7 @@ const UploadModal: React.FC<UploadModalProps> = ({
           if (useGuide) setProcessingStatus(items.length > 1 ? `Looking at ${i + 1} of ${items.length}…` : 'Looking closely…');
 
           // One file failing never blocks the others; the explorer names it in review
-          const result: any = !useGuide ? { failed: true, selfNamed: true }
+          const result: any = !useGuide || (!item.tooLarge && !chosenIds.has(item.id)) ? { failed: true, selfNamed: true }
             : item.tooLarge ? { failed: true, message: TOO_LARGE_FOR_GUIDE }
             : await GenAiService.analyzeMedia(item.file, item.type, locationHint(item)).catch((e: any) => ({ failed: true, message: e?.message }));
           const snapId = (Date.now() + i).toString();
@@ -400,7 +410,6 @@ const UploadModal: React.FC<UploadModalProps> = ({
 
       if (cancelledRef.current) return;
       setIsProcessing(false);
-      if (useGuide) RateLimitService.incrementUpload(userId, items.length);
       onProcessUploads(processedSnapshots, summaryText);
       // Handed over to review: the next visit starts with an empty list, never the last batch again
       // (the review keeps its own copies of the files)
@@ -525,6 +534,12 @@ const UploadModal: React.FC<UploadModalProps> = ({
                           {takenLine(item) || (item.type === 'image' ? 'Photo' : item.type === 'video' ? 'Video' : 'Sound')}
                           {item.duration !== undefined && ` · ${item.duration} s`}
                         </p>
+                        {mustChoose && !item.tooLarge && (
+                          <label className="flex items-center gap-2 ng-caption text-stone-700 min-h-[32px] cursor-pointer">
+                            <input type="checkbox" className="accent-stone-900 w-4 h-4" checked={chosenIds.has(item.id)} disabled={isProcessing || (!chosenIds.has(item.id) && chosenIds.size >= left!)} onChange={() => toggleChosen(item.id)} aria-label={`Your guide names ${item.file.name}`} />
+                            {chosenIds.has(item.id) ? 'Your guide names it' : 'You name it'}
+                          </label>
+                        )}
                         {item.tooLarge && <p className="ng-caption text-amber-900">Too large for your guide. You can name it yourself.</p>}
                       </div>
                     </div>
@@ -554,7 +569,7 @@ const UploadModal: React.FC<UploadModalProps> = ({
 
         {/* Footer */}
         <div className="px-6 sm:px-8 py-5 border-t border-stone-200/80 shrink-0 space-y-3">
-          {guideBlocked && <p className="ng-small text-stone-700" role="status">{guideBlocked}</p>}
+          {allowanceLine && !isProcessing && <p className="ng-small text-stone-700" role="status">{allowanceLine}</p>}
           <div className="flex flex-col-reverse sm:flex-row sm:items-center gap-3">
             <button
               disabled={items.length === 0 || isProcessing}
@@ -564,12 +579,12 @@ const UploadModal: React.FC<UploadModalProps> = ({
               Name it myself
             </button>
             <button
-              disabled={items.length === 0 || isProcessing || !!guideBlocked || items.every(i => i.tooLarge)}
+              disabled={items.length === 0 || isProcessing || noneLeft || uses === 0}
               onClick={() => handleProcess(true)}
               className="ng-button-primary"
             >
               <Glyph name="guide" size={20} className="ng-arrow" />
-              <span>{items.length > 1 ? `Show your guide (${items.length})` : 'Show your guide'}</span>
+              <span>{items.length > 1 ? `Show your guide (${mustChoose ? uses : items.length})` : 'Show your guide'}</span>
             </button>
           </div>
         </div>

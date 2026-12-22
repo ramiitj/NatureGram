@@ -26,15 +26,20 @@ import { WebSocketServer, WebSocket } from 'ws';
 import admin from 'firebase-admin';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
-import { governLiveSetup, governGenerateRequest, governGenerateBody, modelFor, findPolicyBreach, allowedLiveMessage, AI_POLICY_VERSION } from './aiGovernance.js';
+import { governGenerateRequest, governGenerateBody, modelFor, findPolicyBreach, AI_POLICY_VERSION } from './aiGovernance.js';
 import { initSettings, getFlags, getSettings, ipBlocked } from './settings.js';
-import { initLedger, charge, record, usageFor, globalTokensToday, addGlobalTokens, logAi, isSuspended, storeHealth, RESET_WORDS, nextReset } from './ledger.js';
+import { initLedger, charge, record, usageFor, globalTokensToday, addGlobalTokens, logAi, isSuspended, storeHealth } from './ledger.js';
+import { initMonthly, reserve, settle, monthFor, beginTalk, endTalk, guestNetworkOk, everyoneThisMonth, setCeiling, sweepOldMonths, monthOf, monthResetMs, resetWords } from './monthly.js';
+import { limitsFor, budgetFor, needsEmail, words, viewOf } from './allowance.js';
+import { ask, post as askGemini } from './gemini.js';
+import { estimateRupees } from './aiCost.js';
+import { runTalk } from './liveTalk.js';
+import { sendMail, letterHtml, letterText } from './mailer.js';
 import { mountPublish } from './publish.js';
 import { mountUsernames } from './usernames.js';
 import { mountAdmin } from './admin.js';
 import { initLeases, acquire as acquireLease, hold as holdLease, leaseHealth } from './liveLeases.js';
 import { appCheckVerdict, appCheckStats, splitWsAppCheck } from './appCheck.js';
-import { mountLive, LIVE_DIRECT_TOKENS } from './liveTokens.js';
 import { mountAuthMail } from './authMail.js';
 import { mountGuardian } from './guardian.js';
 import { mountSeo, canonicalHost } from './seoRoutes.js';
@@ -74,7 +79,6 @@ const QUOTAS = {
   maxConcurrentLive: num(process.env.QUOTA_MAX_CONCURRENT_LIVE, 1),
   // All explorers together, across every server instance (shared leases); 0 = no global cap
   maxConcurrentLiveGlobal: num(process.env.LIVE_GLOBAL_MAX_CONCURRENT, 0),
-  liveSessionMaxMs: num(process.env.LIVE_SESSION_MAX_MIN, 15) * 60_000,
   maxBodyBytes: num(process.env.MAX_PROXY_BODY_MB, 25) * 1024 * 1024,
 };
 
@@ -140,6 +144,22 @@ try {
 } catch (e) { log('warn', 'shared store not initialised', { error: e.message }); }
 initSettings(firestoreDb);
 initLedger(firestoreDb);
+// All accounts together have spent 80% of the month's ceiling: tell the admin once
+initMonthly(firestoreDb, {
+  alert: ({ month, inr, ceiling }) => {
+    log('error', 'AI spending has reached 80% of the monthly ceiling', { month, inr: Math.round(inr), ceiling });
+    const to = process.env.ADMIN_EMAIL || 'ram@iitj.ac.in';
+    const letter = {
+      heading: 'AI spending is at 80% of this month\'s ceiling',
+      paragraphs: [`NatureGram has spent about ₹${Math.round(inr).toLocaleString('en-IN')} of ₹${ceiling.toLocaleString('en-IN')} on AI in ${month}, before tax. At the ceiling the guide rests for everyone until the 1st.`],
+      button: { label: 'Open the admin console', url: `https://${PUBLIC_HOST}/admin` },
+    };
+    Promise.resolve(sendMail({ to, subject: letter.heading, html: letterHtml(letter), text: letterText(letter), tags: [{ name: 'kind', value: 'spend' }] })).catch(() => {});
+  },
+});
+const sweepMonths = () => sweepOldMonths().then(n => { if (n) log('info', 'old month records deleted', { n }); }).catch(() => {});
+setTimeout(sweepMonths, 60_000).unref();
+setInterval(sweepMonths, 6 * 3_600_000).unref();
 initLeases(firestoreDb);
 
 // One stray error must never take the whole server down
@@ -245,17 +265,17 @@ async function gate(user, ip, { live = false } = {}) {
   if (user.isAnonymous && !flags.guestsEnabled) return { status: 403, message: 'Create a free account to use the guide.' };
   const ceiling = Number(settings.caps.dailyTokenCeiling) || 0;
   if (ceiling > 0 && (await globalTokensToday()) >= ceiling) return { status: 503, message: 'AI features have reached today\'s limit for everyone. They resume tomorrow.' };
+  const monthly = Number(settings.caps.everyoneMonthlyRupees) || 0;
+  setCeiling(monthly);
+  if (monthly > 0 && (await everyoneThisMonth()) >= monthly) return { status: 503, message: `AI features are resting for everyone until ${resetWords()}. You can still capture, save and name things yourself.` };
   return null;
 }
 
-/** Daily allowance for one AI task, the same for every account. */
-async function chargeTask(user, spec) {
-  if (!burstOk(user.uid)) return { status: 429, message: 'Too many requests. Please slow down.' };
-  const [flags, settings] = await Promise.all([getFlags(), getSettings()]);
-  const limit = spec.counter === 'identify' ? Number(flags.allowances.identificationsPerDay) : Number(settings.caps.otherAiCallsPerDay);
-  const res = await charge(user.uid, spec.counter, 1, Math.max(0, limit || 0));
-  if (res.unavailable) return { status: 503, message: 'The guide is unavailable for a moment. Please try again.' };
-  if (!res.ok) return { status: 429, message: spec.counter === 'identify' ? `You've used today's ${limit} identifications. They reset ${RESET_WORDS}. You can still name sightings yourself.` : `Daily AI limit reached. It resets ${RESET_WORDS}.` };
+/** Small text jobs (summaries, species facts) have a daily anti-abuse count; their rupees go to the month. */
+async function chargeOther(user, settings) {
+  const res = await charge(user.uid, 'other', 1, Math.max(0, Number(settings.caps.otherAiCallsPerDay) || 0));
+  if (res.unavailable) return { status: 503, message: words.store() };
+  if (!res.ok) return { status: 429, message: 'Your guide has written enough for today.', reason: 'allowance' };
   return null;
 }
 
@@ -609,9 +629,10 @@ ${byline ? `<p class="by">${e(byline)}</p>` : ''}
     try { url = new URL(req.url, `https://${TARGET_HOST}`); } catch { return res.status(400).json({ error: 'Bad request' }); }
     let user;
     // Every refusal is written down with its reason, so a sighting the guide never saw can be traced
-    const fail = (status, message) => {
+    // reason 'allowance' tells the app the month's count is used, so it doesn't try again
+    const fail = (status, message, reason) => {
       log('warn', 'gemini refused', { status, reason: message, uid: user?.uid || null, len: Number(req.headers['content-length'] || 0) || null });
-      return res.status(status).json({ error: { code: status, message } });
+      return res.status(status).json({ error: { code: status, message, ...(reason ? { reason } : {}) } });
     };
 
     try { user = await verifyIdToken(String(bearer(req))); } catch { return fail(401, 'Please sign in again.'); }
@@ -629,8 +650,7 @@ ${byline ? `<p class="by">${e(byline)}</p>` : ''}
 
     const blocked = await gate(user, clientIp(req));
     if (blocked) return fail(blocked.status, blocked.message);
-    const over = await chargeTask(user, verdict.spec);
-    if (over) return fail(over.status, over.message);
+    if (!burstOk(user.uid)) return fail(429, 'Too many requests. Please slow down.');
     if (!API_KEY) return fail(503, 'AI is not configured on the server.');
 
     let raw;
@@ -650,94 +670,109 @@ ${byline ? `<p class="by">${e(byline)}</p>` : ''}
       return fail(e.message === 'too_large' ? 413 : 400, 'Media too large to analyze.');
     }
 
-    const settings = await getSettings();
-    const model = modelFor(settings, verdict.task);
-    let payload;
+    const [flags, settings] = await Promise.all([getFlags(), getSettings()]);
+    const key = verdict.spec.key;
+    let body;
     try {
-      payload = Buffer.from(JSON.stringify(governGenerateBody(verdict.task, JSON.parse(raw.toString('utf8') || '{}'), settings)));
+      body = governGenerateBody(verdict.task, JSON.parse(raw.toString('utf8') || '{}'), settings);
     } catch (e) {
       return fail(e.status || 400, e.status ? e.message : 'Invalid request body.');
     }
-
     const started = Date.now();
-    // If Google no longer knows the configured model (404), try once with a model known to work, so a
-    // retired or mistyped model name never silently breaks every identification
-    const FALLBACK_MODEL = process.env.MODEL_FALLBACK || 'gemini-2.5-flash';
-    const send = (model, isRetry) => {
-    const proxyReq = https.request({
-      hostname: TARGET_HOST, port: 443, method: 'POST', timeout: 120_000,
-      path: `/${verdict.version}/models/${encodeURIComponent(model)}:generateContent`,
-      headers: {
-        host: TARGET_HOST, 'content-type': 'application/json', 'content-length': String(payload.length),
-        origin: `https://${PUBLIC_HOST}`, referer: `https://${PUBLIC_HOST}/`, 'x-goog-api-key': API_KEY,
-      },
-    }, (proxyRes) => {
-      const chunks = [];
-      proxyRes.on('data', (c) => chunks.push(c));
-      proxyRes.on('end', async () => {
-        const status = proxyRes.statusCode || 502;
-        let buf = Buffer.concat(chunks);
-        if (status === 404 && !isRetry && model !== FALLBACK_MODEL) {
-          log('warn', 'gemini model not found, retrying with the fallback model', { task: verdict.task, model, fallback: FALLBACK_MODEL });
-          send(FALLBACK_MODEL, true);
-          return;
-        }
-        let usage = null, finish = null, blockReason = null;
-        const flags = {};
-        try {
-          const json = JSON.parse(buf.toString('utf8'));
-          usage = json.usageMetadata || null;
-          finish = json.candidates?.[0]?.finishReason || null;
-          blockReason = json.promptFeedback?.blockReason || null;
-          const part = json.candidates?.[0]?.content?.parts?.find(p => typeof p.text === 'string');
-          if (status < 400 && part && verdict.task === 'ng-identify') {
-            const out = JSON.parse(part.text);
-            // Enforce the policy on the answer, not just the prompt
-            const breach = findPolicyBreach(out.ecologic) || findPolicyBreach(out.safetyNote);
-            if (breach) { flags.policyBreach = breach; out.ecologic = ''; out.safetyNote = 'Never eat, touch or use a wild organism based on an AI identification.'; }
-            if (out.flags?.isNatureSubject === false) flags.notNature = true;
-            if (out.flags?.peopleVisible) flags.people = true;
-            // Remember what the guide actually said, so a post can only show the guide's real words
-            if (firestoreDb) {
-              const ref = firestoreDb.collection('ai_results').doc();
-              await ref.set({
-                uid: user.uid, ecologic: String(out.ecologic || '').slice(0, 2000),
-                confidence: out.overallConfidence || null,
-                labels: (out.identifications || []).slice(0, 6).map(i => String(i.commonName || i.scientificName || '').slice(0, 80)),
-                flags: out.flags || null, model, createdAt: FieldValue.serverTimestamp(),
-                expireAt: Timestamp.fromMillis(Date.now() + 3 * 86_400_000),
-              }).then(() => { out.ngResultId = ref.id; }).catch(() => {});
-            }
-            part.text = JSON.stringify(out);
-            buf = Buffer.from(JSON.stringify(json));
-          } else if (status < 400 && part && verdict.task === 'ng-curate') {
-            // Curator notes are shown to strangers: drop any that carry links or promotions
-            const out = JSON.parse(part.text);
-            out.curatedItems = (out.curatedItems || []).filter(i => !/https?:|www\.|\.(com|net|xyz|io)\b/i.test(String(i.curatorNote || '')));
-            part.text = JSON.stringify(out);
-            buf = Buffer.from(JSON.stringify(json));
-          }
-        } catch { /* non-JSON or unexpected shape: pass through untouched */ }
-        const headers = { ...proxyRes.headers };
-        delete headers['set-cookie']; delete headers['content-length']; delete headers['transfer-encoding']; delete headers['content-encoding'];
-        res.writeHead(status, { ...headers, 'content-length': String(buf.length) });
-        res.end(buf);
-        const total = usage?.totalTokenCount || 0;
-        addGlobalTokens(total);
-        logAi({ uid: user.uid, anon: user.isAnonymous, task: verdict.task, model, status, ms: Date.now() - started,
-          promptTokens: usage?.promptTokenCount ?? null, outputTokens: usage?.candidatesTokenCount ?? null, totalTokens: total || null,
-          finishReason: finish, blockReason, flags, ip: clientIp(req) });
-        log(status >= 400 ? 'warn' : 'info', 'gemini http', { uid: user.uid, task: verdict.task, model, status, ms: Date.now() - started, totalTokens: total || null, finishReason: finish, blockReason });
-      });
-    });
-    proxyReq.on('timeout', () => proxyReq.destroy(new Error('timeout')));
-    proxyReq.on('error', (err) => {
-      log('error', 'gemini http proxy error', { uid: user.uid, error: err.message });
-      if (!res.headersSent) fail(502, 'AI service unavailable. Please retry.');
-    });
-    proxyReq.end(payload);
+    const deps = { apiKey: API_KEY, targetHost: TARGET_HOST, publicHost: PUBLIC_HOST };
+    const answer = (out, finishReason = 'STOP') => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(out) }] }, finishReason }] });
     };
-    send(model, false);
+    const media = body.contents[0].parts.filter(p => p.inlineData).map(p => p.inlineData);
+    const naming = verdict.task === 'ng-identify';
+
+    // An answer we already have costs nothing: the same file again, or a species described before
+    let savedRef = null;
+    if (firestoreDb && naming) {
+      const h = crypto.createHash('sha256').update(user.uid);
+      for (const m of media) h.update(`|${m.mimeType}|`).update(m.data);
+      savedRef = firestoreDb.doc(`ai_results/${h.digest('hex').slice(0, 32)}`);
+    } else if (firestoreDb && verdict.task === 'ng-describe') {
+      savedRef = firestoreDb.doc(`species_facts/${crypto.createHash('sha256').update(body.contents[0].parts[0].text.toLowerCase()).digest('hex').slice(0, 32)}`);
+    }
+    const saved = savedRef ? await savedRef.get().catch(() => null) : null;
+    if (saved?.exists && typeof saved.get('answer') === 'string' && (!naming || saved.get('uid') === user.uid)) {
+      logAi({ uid: user.uid, anon: user.isAnonymous, task: verdict.task, model: saved.get('model') || null, status: 200, ms: Date.now() - started, flags: { savedAnswer: true }, inr: 0, ip: clientIp(req) });
+      return answer(naming ? { ...JSON.parse(saved.get('answer')), ngResultId: savedRef.id } : JSON.parse(saved.get('answer')));
+    }
+
+    const limits = limitsFor(user, flags);
+    const budget = budgetFor(settings, limits);
+    const model = modelFor(settings, verdict.task);
+    const clips = media.filter(m => !m.mimeType.startsWith('image/')).length;
+    const images = media.length - clips;
+    if (clips) {
+      // A long recording can hide in a small file. Google counts tokens for free, so ask before spending.
+      const counted = await askGemini({ ...deps, timeoutMs: 15_000 }, model, 'countTokens', { contents: body.contents }).catch(() => null);
+      if (counted?.status === 200 && Number(counted.json?.totalTokens) > 12_000 + images * 1120) return fail(413, 'This clip is too long for your guide. Keep it to 30 seconds, or name it yourself.');
+    }
+    if (!naming) {
+      const over = await chargeOther(user, settings);
+      if (over) return fail(over.status, over.message, over.reason);
+    }
+    const most = (detail) => estimateRupees(settings, model, { images, clips, detail, outTokens: Number(settings.caps.answerTokens) || 1200 });
+    const want = (detail) => reserve(user, { field: naming ? 'namings' : null, limit: limits.namings, inr: most(detail), budget });
+    let taken = await want('high');
+    let detail = null;
+    if (!taken.ok && taken.reason === 'spend' && media.length) { taken = await want('low'); detail = 'low'; }
+    if (!taken.ok) {
+      if (taken.reason === 'store') return fail(503, words.store());
+      return fail(429, naming ? words.naming(limits) : 'Your guide has written enough for this month.', 'allowance');
+    }
+    if (taken.low && (clips || images > 1)) detail = 'low';
+    if (naming && user.isAnonymous && !(await guestNetworkOk(clientIp(req), Number(settings.caps.guestNamingsPerNetwork) || 0))) {
+      await settle(user, taken, { refund: true });
+      return fail(429, 'Guests on this network have used this month\'s namings. A free account gives you your own.', 'allowance');
+    }
+
+    let r;
+    try {
+      r = await ask(deps, settings, { task: key, body, level: settings.thinking[key], detail, log });
+    } catch (e) {
+      r = { status: 502, out: null, inr: 0, usage: {}, model, error: String(e?.message || e) };
+    }
+    const out = r.out;
+    // Nothing readable, or nothing named: the count goes back (what Google charged stays on the record)
+    const useful = r.status < 400 && !!out && (!naming || (out.identifications || []).some(i => i?.commonName || i?.scientificName) || out.flags?.isNatureSubject === false);
+    await settle(user, taken, { inr: r.inr, refund: !useful });
+
+    const flagged = {};
+    if (useful && naming) {
+      // Enforce the policy on the answer, not just the prompt
+      const breach = findPolicyBreach(out.ecologic) || findPolicyBreach(out.safetyNote);
+      if (breach) { flagged.policyBreach = breach; out.ecologic = ''; out.safetyNote = 'Never eat, touch or use a wild organism based on an AI identification.'; }
+      if (out.flags?.isNatureSubject === false) flagged.notNature = true;
+      if (out.flags?.peopleVisible) flagged.people = true;
+      // Remember what the guide actually said: a post can only show the guide's real words, and the
+      // same file asked about again is answered from here
+      const text = JSON.stringify(out);
+      if (savedRef) {
+        await savedRef.set({
+          uid: user.uid, ...(text.length <= 20_000 ? { answer: text } : {}), ecologic: String(out.ecologic || '').slice(0, 2000),
+          confidence: out.overallConfidence || null,
+          labels: (out.identifications || []).slice(0, 6).map(i => String(i.commonName || i.scientificName || '').slice(0, 80)),
+          flags: out.flags || null, model: r.model, createdAt: FieldValue.serverTimestamp(),
+          expireAt: Timestamp.fromMillis(Date.now() + 35 * 86_400_000),
+        }).then(() => { out.ngResultId = savedRef.id; }).catch(() => {});
+      }
+    } else if (useful && savedRef) {
+      savedRef.set({ answer: JSON.stringify(out), model: r.model, createdAt: FieldValue.serverTimestamp() }).catch(() => {});
+    }
+    if (useful) answer(out, r.finish || 'STOP');
+    else if (r.status >= 400) fail(r.status, r.json?.error?.message || 'AI service unavailable. Please retry.');
+    else fail(422, naming ? "Your guide couldn't tell what this is. It hasn't used a naming. Try another photo, or name it yourself." : 'No answer.', 'unreadable');
+
+    addGlobalTokens(r.usage.total || 0);
+    logAi({ uid: user.uid, anon: user.isAnonymous, task: verdict.task, model: r.model, status: useful ? 200 : r.status >= 400 ? r.status : 422, ms: Date.now() - started,
+      promptTokens: r.usage.prompt ?? null, outputTokens: r.usage.output ?? null, thinkingTokens: r.usage.thoughts ?? null, cachedTokens: r.usage.cached ?? null, totalTokens: r.usage.total || null,
+      inr: r.inr, attempts: r.attempts || 1, detail: detail || null, finishReason: r.finish || null, blockReason: r.blocked || null, flags: flagged, ip: clientIp(req) });
+    log(useful ? 'info' : 'warn', 'gemini http', { uid: user.uid, task: verdict.task, model: r.model, status: r.status, ms: Date.now() - started, totalTokens: r.usage.total || null, inr: Number((r.inr || 0).toFixed(3)), attempts: r.attempts, finishReason: r.finish || null, blockReason: r.blocked || null, error: r.error || undefined });
   });
 
   // First page of the feed as plain JSON: arrives before the database SDK has even started,
@@ -845,22 +880,28 @@ ${byline ? `<p class="by">${e(byline)}</p>` : ''}
     }
   });
 
-  // What an explorer has left today (shown in the app)
+  // What an explorer has left this month (shown in the app). Without a sign-in: what a guest gets.
   app.get('/api/me/allowance', async (req, res) => {
-    let user;
-    try { user = await verifyIdToken(String(bearer(req))); } catch { return res.status(401).json({ error: 'Please sign in again.' }); }
-    const [flags, used] = await Promise.all([getFlags(), usageFor(user.uid)]);
-    const a = flags.allowances;
+    const token = String(bearer(req));
+    let user = null;
+    if (token) { try { user = await verifyIdToken(token); } catch { return res.status(401).json({ error: 'Please sign in again.' }); } }
+    const who = user || { uid: null, isAnonymous: true };
+    const [flags, settings, month, day] = await Promise.all([getFlags(), getSettings(), user ? monthFor(user) : {}, user && !user.isAnonymous ? usageFor(user.uid) : {}]);
+    const limits = limitsFor(who, flags);
+    const v = viewOf(month || {}, limits, budgetFor(settings, limits));
+    const talk = month?.openTalk;
+    const last = month?.lastTalk;
+    const resumable = last && Date.now() - last.endedAt < 60_000 && limits.talkSeconds * 1000 - last.usedMs >= 20_000;
     res.setHeader('Cache-Control', 'no-store');
     res.json({
-      available: used !== null,
-      posts: { limit: a.postsPerDay, used: used?.posts || 0 },
-      liveMinutes: { limit: a.liveMinutesPerDay, used: Math.ceil((used?.liveMs || 0) / 60_000), usedMs: used?.liveMs || 0 },
-      identifications: { limit: a.identificationsPerDay, used: used?.identify || 0 },
-      // "Only me" saves have their own generous cap (sharing them later uses posts)
-      privateSaves: { limit: Number(a.privateSavesPerDay) || 200, used: used?.privateSaves || 0 },
-      resetsAt: nextReset(),
-      resetsAtText: RESET_WORDS,
+      available: month !== null && day !== null,
+      month: monthOf(), resetsAt: new Date(monthResetMs()).toISOString(), resetsOn: resetWords(),
+      guest: limits.guest, needsEmail: !!user && needsEmail(user), memberNamings: limits.memberNamings,
+      ...v,
+      talk: { seconds: limits.talkSeconds, openMs: talk ? Math.max(0, talk.endsAt - Date.now()) : null, resumable: !!resumable },
+      privateSaves: { limit: limits.privateSaves, used: day?.privateSaves || 0 },
+      // Names an app opened before this change still asks for
+      posts: v.shares, identifications: v.namings, liveMinutes: { limit: limits.talkSeconds / 60, used: 0, usedMs: v.talks.left > 0 ? 0 : limits.talkSeconds * 1000 },
     });
   });
 
@@ -868,19 +909,8 @@ ${byline ? `<p class="by">${e(byline)}</p>` : ''}
   mountUsernames(app, { verifyIdToken, bearer, log, db: () => firestoreDb });
   mountGuardian(app, { verifyIdToken, bearer, clientIp, log, db: () => firestoreDb, auth: () => getAuth(), theme: () => shareTheme() });
   mountAdmin(app, { verifyIdToken, bearer, clientIp, log, db: () => firestoreDb, auth: () => getAuth(),
-    status: () => ({ appCheck: appCheckStats(), leases: leaseHealth(), liveDirect: LIVE_DIRECT_TOKENS, moderationFailOpen: process.env.MODERATION_FAIL_OPEN !== 'false' }) });
+    status: () => ({ appCheck: appCheckStats(), leases: leaseHealth(), moderationFailOpen: process.env.MODERATION_FAIL_OPEN !== 'false' }) });
 
-  // Per-network hourly cap on new live sessions (shared by the proxy and direct tokens)
-  const networkOpen = (ip, settings) => {
-    const hour = Math.floor(Date.now() / 3_600_000);
-    const net = networkLive.get(ip);
-    const n = net && net.hour === hour ? net : { hour, opened: 0, concurrent: net?.concurrent || 0 };
-    if (n.opened >= Number(settings.caps.liveSessionsPerNetworkPerHour || 20)) return 'Too many live sessions from this network. Please try later.';
-    n.opened++;
-    networkLive.set(ip, n);
-    return null;
-  };
-  mountLive(app, { verifyIdToken, bearer, gate, burstOk, clientIp, log, quotas: QUOTAS, networkOpen, apiKey: API_KEY });
   mountAuthMail(app, { verifyIdToken, bearer, clientIp, log, auth: () => getAuth() });
   // DELETE /api/me: the whole account, by the server (needs a sign-in in the last 10 minutes)
   const storageBucketName = process.env.FIREBASE_STORAGE_BUCKET || firebaseWebConfig?.storageBucket || null;
@@ -968,11 +998,10 @@ ${byline ? `<p class="by">${e(byline)}</p>` : ''}
     if (unverified) return refuse(4401, unverified.message);
     const blocked = await gate(user, ip, { live: true });
     if (blocked) return refuse(blocked.status === 503 ? 1013 : 4403, blocked.message);
-    const [flags, settings, used] = await Promise.all([getFlags(), getSettings(), usageFor(user.uid)]);
-    if (used === null) return refuse(1013, 'The guide is unavailable for a moment. Please try again.');
-    const dayMs = Math.max(0, Number(flags.allowances.liveMinutesPerDay) || 0) * 60_000;
-    const leftMs = dayMs - (used.liveMs || 0);
-    if (leftMs < 5_000) return refuse(4429, `You've used today's ${flags.allowances.liveMinutesPerDay} live minutes. They reset ${RESET_WORDS}.`);
+    const [flags, settings] = await Promise.all([getFlags(), getSettings()]);
+    const limits = limitsFor(user, flags);
+    if (user.isAnonymous) return refuse(4403, words.talkGuest());
+    if (needsEmail(user)) return refuse(4403, words.talkEmail());
     // Per-network limits stop one person cycling guest accounts
     const hour = Math.floor(Date.now() / 3_600_000);
     const net = networkLive.get(ip);
@@ -985,94 +1014,51 @@ ${byline ? `<p class="by">${e(byline)}</p>` : ''}
     const lease = await acquireLease(user.uid, { perUser: QUOTAS.maxConcurrentLive, global: QUOTAS.maxConcurrentLiveGlobal, kind: 'proxy' });
     if (!lease.ok) return refuse(4429, lease.reason === 'global' ? 'The guide is very busy right now. Please try again in a minute.' : 'A live session is already open. Close other tabs and retry.');
     const releaseLease = holdLease(lease);
-    socket.once('close', releaseLease); // idempotent; also covers an upgrade that never completes
+    const talkMs = limits.talkSeconds * 1000;
+    const budget = budgetFor(settings, limits);
+    const talk = await beginTalk(user, { limit: limits.talks, talkMs, budget });
+    if (!talk.ok) {
+      releaseLease();
+      if (talk.reason === 'open') return refuse(4429, 'A talk is already open on another device or tab. Close it, then try again.');
+      return refuse(talk.reason === 'store' ? 1013 : 4429, talk.reason === 'store' ? words.store() : words.talk(limits));
+    }
+
+    let started = false;
+    const over = async (r) => {
+      releaseLease();
+      const { counted } = await endTalk(user, talk, r);
+      record(user.uid, 'liveMs', r.ms);
+      logAi({ uid: user.uid, anon: false, task: 'live', model: r.model, status: r.ms ? 200 : 502, ms: r.ms, totalTokens: r.tokens || null, inr: r.inr, flags: { ...(r.offTask ? { offTask: true } : {}), ...(counted ? {} : { notCounted: true }), ...(talk.resumed ? { resumed: true } : {}) }, ip });
+      log('info', 'live session ended', { uid: user.uid, ms: r.ms, inr: Number(r.inr.toFixed(2)), counted, model: r.model });
+    };
+    // An upgrade that never completes gives everything back
+    socket.once('close', () => { if (!started) { started = true; over({ ms: 0, spoke: false, inr: 0, tokens: 0, model: null }); } });
 
     wss.handleUpgrade(req, socket, head, (clientWs) => {
-      const closeWith = (code, reason) => { try { clientWs.close(code, reason); } catch { /* noop */ } };
+      started = true;
       const conns = activeLive.get(user.uid) || new Set();
-      if (conns.size >= QUOTAS.maxConcurrentLive) { releaseLease(); return closeWith(4429, 'A live session is already open. Close other tabs and retry.'); }
-
       const session = { startedAt: Date.now() };
       conns.add(session);
       activeLive.set(user.uid, conns);
       n.opened++; n.concurrent++;
       networkLive.set(ip, n);
-      const remaining = Math.min(QUOTAS.liveSessionMaxMs, leftMs);
-      const timeout = setTimeout(() => closeWith(4408, `That's today's live time. It resets ${RESET_WORDS}.`), remaining);
-      // Close sessions that stop sending audio/video (closed tab, frozen device) to conserve the allowance
-      const IDLE_MS = num(process.env.LIVE_IDLE_TIMEOUT_SEC, 60) * 1000;
-      let idleTimer = setTimeout(() => closeWith(4408, 'Session closed after inactivity.'), IDLE_MS);
-      clientWs.isAlive = true;
-      clientWs.on('pong', () => { clientWs.isAlive = true; });
-
-      const target = new WebSocket(`wss://${TARGET_HOST}${relPath}?key=${encodeURIComponent(API_KEY)}`, { headers: { host: TARGET_HOST } });
-      const queue = [];
-      let targetOpen = false;
-      let setupSeen = false;
-      let finished = false;
-      let offTask = false;
-      const finish = () => {
-        if (finished) return;
-        finished = true;
-        releaseLease();
-        clearTimeout(timeout);
-        clearTimeout(idleTimer);
-        const ms = Date.now() - session.startedAt;
-        record(user.uid, 'liveMs', ms);
-        conns.delete(session);
-        if (!conns.size) activeLive.delete(user.uid);
-        n.concurrent = Math.max(0, n.concurrent - 1);
-        logAi({ uid: user.uid, anon: user.isAnonymous, task: 'live', model: settings.models.live, status: 200, ms, flags: offTask ? { offTask: true } : {}, ip });
-        log('info', 'live session ended', { uid: user.uid, anon: user.isAnonymous, ms });
-      };
-      log('info', 'live session started', { uid: user.uid, anon: user.isAnonymous });
-
-      const forward = (data, isBinary) => {
-        clientWs.isAlive = true;
-        clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => closeWith(4408, 'Session closed after inactivity.'), IDLE_MS);
-        let msg;
-        try { msg = JSON.parse(isBinary ? Buffer.from(data).toString('utf8') : data.toString()); } catch { msg = null; }
-        if (!setupSeen) {
-          // First frame: the admin's model, prompt, policy and tool list replace whatever the app sent
-          setupSeen = true;
-          try {
-            data = Buffer.from(JSON.stringify(governLiveSetup(msg, settings)));
-            isBinary = false;
-          } catch {
-            return closeWith(1008, 'Invalid session setup');
-          }
-        } else if (!allowedLiveMessage(msg)) {
-          // No second setup, no unknown message types
-          offTask = true;
-          log('warn', 'live message refused', { uid: user.uid, keys: msg ? Object.keys(msg).slice(0, 5) : null });
-          return closeWith(1008, 'Unsupported message');
-        }
-        if (targetOpen) target.send(data, { binary: isBinary });
-        else if (queue.length < 64) queue.push({ data, isBinary });
-        else closeWith(1013, 'Connection busy, retry');
-      };
-
-      target.on('open', () => {
-        targetOpen = true;
-        while (queue.length) { const m = queue.shift(); target.send(m.data, { binary: m.isBinary }); }
+      log('info', 'live session started', { uid: user.uid, resumed: talk.resumed });
+      let left = Math.max(0, limits.talks - 1);
+      monthFor(user).then(d => { if (d) left = Math.max(0, limits.talks - (d.talks || 0)); });
+      runTalk({
+        clientWs, settings, leftMs: talk.leftMs, talkMs, stopInr: talk.stopInr, talkRupees: budget.talkRupees,
+        // Close sessions that stop sending anything (closed tab, frozen device)
+        idleMs: num(process.env.LIVE_IDLE_TIMEOUT_SEC, 60) * 1000,
+        overWords: () => words.talkOver(left),
+        dial: () => new WebSocket(`wss://${TARGET_HOST}${relPath}?key=${encodeURIComponent(API_KEY)}`, { headers: { host: TARGET_HOST } }),
+        log: (level, msg, extra) => log(level, msg, { uid: user.uid, ...extra }),
+        onEnd: (r) => {
+          conns.delete(session);
+          if (!conns.size) activeLive.delete(user.uid);
+          n.concurrent = Math.max(0, n.concurrent - 1);
+          over(r);
+        },
       });
-      clientWs.on('message', forward);
-      target.on('message', (data, isBinary) => {
-        if (clientWs.readyState === WebSocket.OPEN) clientWs.send(data, { binary: isBinary });
-      });
-      target.on('close', (code, reason) => {
-        finish();
-        const safe = code >= 1000 && code <= 4999 && code !== 1005 && code !== 1006 ? code : 1011;
-        closeWith(safe, reason?.toString().slice(0, 120));
-      });
-      target.on('error', (err) => { log('error', 'live upstream error', { uid: user.uid, error: err.message }); finish(); try { clientWs.terminate(); } catch { /* noop */ } });
-      clientWs.on('close', (code) => {
-        finish();
-        const safe = code >= 1000 && code <= 4999 && code !== 1005 && code !== 1006 ? code : 1000;
-        try { if (target.readyState === WebSocket.OPEN) target.close(safe); else target.terminate(); } catch { /* noop */ }
-      });
-      clientWs.on('error', () => { finish(); try { target.terminate(); } catch { /* noop */ } });
     });
   });
 

@@ -3,6 +3,9 @@ import Journal from './components/Journal.tsx';
 import Community from './components/Community.tsx';
 import AuthModal from './components/AuthModal.tsx';
 import UploadModal from './components/UploadModal.tsx';
+import LensChooser from './components/LensChooser.tsx';
+import { LENS_MODE_KEY } from './services/lensMode.ts';
+import { getMyMonth, allowanceSentence, wasToldMonth, rememberToldMonth } from './services/monthly.ts';
 import { RateLimitService } from './services/rateLimitService.ts';
 import ErrorBoundary from './components/ErrorBoundary.tsx';
 import { Snapshot, AppView, GeminiConfig, UserMode, FieldNotification, ExpeditionDraft } from './types.ts';
@@ -155,7 +158,6 @@ const getInitialView = () => {
   return viewFromPath(window.location.pathname);
 };
 
-const MODE_PREF_KEY = 'naturegram_lens_mode';
 const FIRST_LOOK_KEY = 'naturegram_first_look';
 
 const App: React.FC = () => {
@@ -552,28 +554,19 @@ const App: React.FC = () => {
     await initAudioContext();
     // The way chosen in the Lens sheet (remembered as the one to suggest next time)
     let saved: string | null = null;
-    if (choice) { try { localStorage.setItem(MODE_PREF_KEY, choice); } catch { /* storage blocked */ } saved = choice; }
-    else { try { saved = localStorage.getItem(MODE_PREF_KEY); } catch { /* storage blocked */ } }
+    if (choice) { try { localStorage.setItem(LENS_MODE_KEY, choice); } catch { /* storage blocked */ } saved = choice; }
+    else { try { saved = localStorage.getItem(LENS_MODE_KEY); } catch { /* storage blocked */ } }
     let mode: 'observation' | 'conversation' = saved === 'conversation' ? 'conversation' : 'observation';
-    if (!allowSession(mode)) {
-      // Conversations used up for today: open the quiet Lens instead of nothing
-      if (mode === 'conversation' && !RateLimitService.isSessionActive()) mode = 'observation';
-      else return;
+    if (RateLimitService.isSessionActive()) { setLimitNotice('A session is already open in another tab. Close it to start a new one.'); return; }
+    // Opened without the sheet (more captures after a review): no talk left means the quiet Lens. The
+    // server keeps the count; when it can't be read, the Lens tries and says what happened.
+    if (mode === 'conversation' && !choice) {
+      const m = await getMyMonth();
+      if (m && !m.talk.resumable && (m.guest || m.needsEmail || m.talks.left === 0)) mode = 'observation';
     }
     track('lens_open', { mode, remembered: !!saved });
     setSelectedMode(mode);
     setCurrentView(AppView.LENS);
-  };
-
-  /** Daily session allowance (client-side guard from main; the server enforces the real quota). */
-  const allowSession = (mode: 'observation' | 'conversation') => {
-    const uid = userMode?.userId || 'explorer_guest';
-    if (RateLimitService.isSessionActive()) { setLimitNotice('A session is already open in another tab. Close it to start a new one.'); return false; }
-    // The quiet Lens costs nothing to open (identifications are limited on the server), so opening and
-    // closing it never uses anything up. A conversation is counted once the guide connects (in the Lens).
-    if (mode === 'observation') return true;
-    if (!RateLimitService.canStartConversation(uid)) { setLimitNotice("You've used today's conversations with the guide. They refresh tomorrow. The quiet Lens still works."); return false; }
-    return true;
   };
 
   const handleNavigationRequest = async (targetView: AppView, params?: any) => {
@@ -600,6 +593,7 @@ const App: React.FC = () => {
 
     if (targetView === AppView.LENS) {
       // The three ways to begin are shown first, not hidden in the Lens's menu
+      setLimitNotice(''); // the sheet says the same, and more
       setLensChooser(true);
       return;
     }
@@ -699,6 +693,22 @@ const App: React.FC = () => {
     setCurrentView(AppView.REELS);
   };
 
+
+  // Members from before the monthly allowance hear about it once; new ones hear it in the welcome tour
+  const monthNoteFor = userMode && !userMode.isAnonymous ? userMode.userId : null;
+  useEffect(() => {
+    if (!monthNoteFor || tourPending || !hasSeenFirstRunTour() || wasToldMonth()) return;
+    if (currentView !== AppView.COMMUNITY && currentView !== AppView.REELS) return;
+    let alive = true;
+    getMyMonth().then(m => {
+      const line = allowanceSentence(m);
+      if (!alive || !line || m?.guest) return;
+      rememberToldMonth();
+      if (overlayOpen()) return; // the Lens sheet is already showing the count
+      setLimitNotice(line);
+    });
+    return () => { alive = false; };
+  }, [monthNoteFor, tourPending, currentView]);
 
   const isDashboardMode = currentView === AppView.COMMUNITY || currentView === AppView.JOURNAL || currentView === AppView.DRAFTS;
   const showNav = (isDashboardMode || currentView === AppView.USER_PROFILE || currentView === AppView.REELS || currentView === AppView.EXPLORE) && !isDetailActive;
@@ -1242,6 +1252,7 @@ const App: React.FC = () => {
             if (how === 'roll') { setShowUploadModal(true); return; }
             openLens(how);
           }}
+          onNeedAccount={() => { setLensChooser(false); requireAccount('Create a free account to talk with your guide.', () => setLensChooser(true)); }}
         />
       )}
       {offline && currentView !== AppView.LANDING && (
@@ -1284,44 +1295,4 @@ const Root: React.FC = () => (window.location.pathname.startsWith('/guardian')
   ? <Suspense fallback={null}><GuardianConsent /></Suspense>
   : <App />);
 
-export default Root;/** How to begin with the Lens: shown each time the Lens is opened, the last way chosen marked. */
-const LensChooser: React.FC<{ onClose: () => void; onPick: (how: 'observation' | 'conversation' | 'roll') => void }> = ({ onClose, onPick }) => {
-  const { close } = useBackToClose(true, onClose);
-  let last = 'observation';
-  try { last = localStorage.getItem(MODE_PREF_KEY) === 'conversation' ? 'conversation' : 'observation'; } catch { /* storage blocked */ }
-  const options: { how: 'observation' | 'conversation' | 'roll'; glyph: GlyphName; title: string; body: string }[] = [
-    { how: 'observation', glyph: 'eye', title: 'Look and capture', body: 'Capture now, named afterwards. Free.' },
-    { how: 'conversation', glyph: 'mic', title: 'Talk with your guide', body: 'It answers out loud. Uses live minutes.' },
-    { how: 'roll', glyph: 'gallery', title: 'Add from camera roll', body: 'Photos, clips or sounds you took.' },
-  ];
-  return (
-    <div className="fixed inset-0 z-[150] flex items-end sm:items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="lens-choice-title">
-      <div className="absolute inset-0 ng-scrim" onClick={close} aria-hidden="true" />
-      <div className="relative w-full sm:max-w-md ng-sheet px-6 pt-5 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] animate-slide-up motion-reduce:animate-none">
-        <header className="flex items-center justify-between">
-          <h2 id="lens-choice-title" className="ng-subtitle">Open the Lens</h2>
-          <button onClick={close} aria-label="Close" className="ng-icon-button -mr-2"><Glyph name="close" size={24} /></button>
-        </header>
-        <ul className="mt-3 flex flex-col gap-2" role="list">
-          {options.map(o => (
-            <li key={o.how}>
-              <button
-                onClick={() => onPick(o.how)}
-                autoFocus={o.how === last}
-                className={`w-full text-left flex items-start gap-4 rounded-2xl border p-4 min-h-[72px] transition-colors hover:bg-stone-900/[0.03] ${o.how === last ? 'border-stone-900' : 'border-stone-200'}`}
-              >
-                <span className="mt-0.5 w-10 h-10 shrink-0 rounded-full bg-stone-100 flex items-center justify-center text-stone-700"><Glyph name={o.glyph} size={22} /></span>
-                <span className="min-w-0">
-                  <span className="block font-medium text-stone-900">{o.title}{o.how === last && <span className="ml-2 text-xs font-normal text-stone-500">last time</span>}</span>
-                  <span className="block ng-small text-stone-600 mt-0.5">{o.body}</span>
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </div>
-    </div>
-  );
-};
-
-
+export default Root;

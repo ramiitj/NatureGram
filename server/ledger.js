@@ -1,7 +1,8 @@
 /**
  * Shared counters and records, held in Firestore so they apply across every server instance.
  *
- *  - Per-account daily allowances: ai_usage/{uid}_{day}  { identify, other, liveMs, posts }
+ *  - Per-account daily counts: ai_usage/{uid}_{day}  { other, liveMs, privateSaves }
+ *    (what people can do each month, and its rupees, is kept in server/monthly.js)
  *  - All-accounts daily token total: usage_global/{day}   { tokens, calls }
  *  - AI activity log (no content, 30-day expiry): ai_log/{auto}
  *  - Suspended accounts: suspended/{uid}
@@ -15,11 +16,6 @@ let db = null;
 export const initLedger = (firestore) => { db = firestore; };
 const FAIL_OPEN = process.env.QUOTA_FAIL_OPEN === 'true';
 export const today = () => new Date().toISOString().slice(0, 10);
-// Daily allowances turn over at midnight UTC. Explorers are mostly in India, so say it in their time first.
-export const RESET_WORDS = 'at 5:30 am India time (midnight UTC)';
-/** The next turnover (next midnight UTC) as an ISO string. */
-export const nextResetMs = (now = Date.now()) => new Date(new Date(now).toISOString().slice(0, 10) + 'T00:00:00Z').getTime() + 86_400_000;
-export const nextReset = (now = Date.now()) => new Date(nextResetMs(now)).toISOString();
 const expiry = (days) => Timestamp.fromMillis(Date.now() + days * 86_400_000);
 
 let healthy = { ok: true, at: 0, error: null };

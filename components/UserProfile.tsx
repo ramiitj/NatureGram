@@ -25,6 +25,7 @@ import { themeAccent } from './ShareSheet';
 import { challengeStamps } from '../services/stamps';
 import GuardianCare from './GuardianCare';
 import { PressingLoader } from './SkeletonPost';
+import { useMyMonth } from '../services/monthly.ts';
 
 /** "Exploring since March 2026", tolerant of Firestore Timestamps, {seconds} objects, ISO strings and millis. */
 const exploringSince = (t: any): string => {
@@ -429,6 +430,27 @@ const CheckInbox: React.FC<{ email: string; onToast: (m: string) => void }> = ({
         </button>
       </div>
     </div>
+  );
+};
+
+/** The one place that shows all three counts together. */
+const ThisMonth: React.FC = () => {
+  const { month } = useMyMonth();
+  if (!month) return null;
+  const rows = [['Talks with your guide', month.talks], ['Namings', month.namings], ['Shared sightings', month.shares]] as const;
+  return (
+    <>
+      <p className="ng-label px-3 pt-5 pb-1">This month</p>
+      <dl className="px-3">
+        {rows.filter(([, v]) => v.limit > 0).map(([k, v]) => (
+          <div key={k} className="flex items-baseline justify-between gap-4 py-2 border-b border-stone-200/80 last:border-b-0">
+            <dt className="text-stone-800">{k}</dt>
+            <dd className="tabular text-stone-900 font-medium">{v.left} of {v.limit} left</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="ng-caption px-3 pt-1">Starts again on {month.resetsOn}. Looking and saving are always free.</p>
+    </>
   );
 };
 
@@ -875,6 +897,8 @@ const UserProfile: React.FC<UserProfileProps> = ({ userId, currentUserId, isAnon
             <p className="px-3 pb-2 ng-small text-stone-500 truncate">{auth.currentUser?.email ? `Logged in as ${auth.currentUser.email}` : `Logged in as ${username}`}</p>
             <button onClick={() => setSheet('edit')} className="ng-menu-item min-h-[52px]"><Glyph name="edit" size={20} className="text-stone-500" />Edit field page</button>
             <button onClick={() => { setSheet(null); onSignOut(); }} className="ng-menu-item min-h-[52px]"><Glyph name="signOut" size={20} className="text-stone-500" />Log out</button>
+
+            <ThisMonth />
 
             <p className="ng-label px-3 pt-5 pb-1">Your feed</p>
             <button onClick={() => { setSheet(null); setPersonaOpen(true); }} className="ng-menu-item min-h-[52px]"><Glyph name="guide" size={20} className="text-stone-500" /><span className="flex-1">What makes you stop and look<span className="block ng-caption">{profile?.naturalistPersona?.archetype || 'Personalise your feed and guide'}</span></span></button>

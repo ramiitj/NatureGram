@@ -11,8 +11,11 @@
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { FieldValue, FieldPath, Timestamp } from 'firebase-admin/firestore';
-import { getFlags, getSettings, saveSection, listHistory, validNetworkEntry, DEFAULT_FLAGS, DEFAULT_SETTINGS } from './settings.js';
+import { getFlags, getSettings, saveSection, retiredModel, listHistory, validNetworkEntry, DEFAULT_FLAGS, DEFAULT_SETTINGS } from './settings.js';
 import { audit, refreshSuspended, storeHealth, today } from './ledger.js';
+import { monthOf, monthList, everyoneThisMonth } from './monthly.js';
+import { PRICE_KEYS } from './aiCost.js';
+import { THINKING_LEVELS } from './gemini.js';
 import { AI_POLICY_VERSION } from './aiGovernance.js';
 import { thumbnailOf } from './publish.js';
 import { teenPolicy, profileWithBand } from './guardian.js';
@@ -27,7 +30,7 @@ const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 // Collections the data explorer may page through (read only). Letters are deliberately absent.
 const EXPLORABLE = {
   users: 'joinedAt', ecosystem_feed: 'timestamp', feed_thumbnails: 'timestamp', ai_feedback: 'createdAt',
-  ai_log: 'at', ai_usage: 'updatedAt', usage_global: 'updatedAt', ai_results: 'createdAt', suspended: 'at',
+  ai_log: 'at', ai_usage: 'updatedAt', ai_month: 'updatedAt', species_facts: 'createdAt', usage_global: 'updatedAt', ai_results: 'createdAt', suspended: 'at',
   review_queue: 'createdAt', letter_reports: 'createdAt', content_reports: 'createdAt', admin_audit: 'at', app_config: null, themes: null,
   daily_themes: null, media_variants: null, naturalist_profiles: null, config: null, live_leases: 'startedAt',
 };
@@ -47,11 +50,13 @@ const bool = (v) => typeof v === 'boolean';
 const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
 const text = (v, max) => typeof v === 'string' && v.length <= max;
 
-/** [key, minimum, maximum, label] for each daily allowance the admin can set. */
+/** [key, minimum, maximum, label] for each allowance the admin can set. */
 export const ALLOWANCE_RANGES = Object.freeze([
-  ['postsPerDay', 1, 100, 'Posts per day'],
-  ['liveMinutesPerDay', 0, 240, 'Live minutes per day'],
-  ['identificationsPerDay', 1, 500, 'Identifications per day'],
+  ['talksPerMonth', 0, 100, 'Talks per month'],
+  ['talkSeconds', 60, 600, 'Seconds per talk'],
+  ['namingsPerMonth', 1, 1000, 'Namings per month'],
+  ['sharesPerMonth', 1, 500, 'Shares per month'],
+  ['guestNamingsPerMonth', 0, 100, 'Guest namings per month'],
   ['privateSavesPerDay', 20, 1000, 'Private saves per day'],
 ]);
 
@@ -76,8 +81,19 @@ export function validateFlags(patch) {
   return out;
 }
 
-export function validateSettings(patch) {
+/**
+ * restoring: an older version is being put back. Parts of it that no longer exist (a closed model, a
+ * setting that was replaced) are left out instead of refusing the whole version.
+ */
+export function validateSettings(saved, { restoring = false } = {}) {
   const out = {};
+  let patch = saved;
+  if (restoring) {
+    patch = Object.fromEntries(Object.entries(saved).filter(([k]) => k in DEFAULT_SETTINGS));
+    for (const section of ['prompts', 'models', 'caps', 'thinking', 'reviewBy', 'guidance']) {
+      if (patch[section]) patch[section] = Object.fromEntries(Object.entries(patch[section]).filter(([k, v]) => k in DEFAULT_SETTINGS[section] && !(section === 'models' && retiredModel(v))));
+    }
+  }
   if (patch.prompts) {
     out.prompts = {};
     for (const [k, v] of Object.entries(patch.prompts)) {
@@ -96,17 +112,51 @@ export function validateSettings(patch) {
       if (!(k in DEFAULT_SETTINGS.models)) throw new Error(`Unknown model slot: ${k}`);
       const ok = k === 'live' ? /^models\/gemini-[a-z0-9.-]{1,80}$/.test(v) : /^gemini-[a-z0-9.-]{1,80}$/.test(v);
       if (!ok) throw new Error(`Model for ${k} must be a Gemini model name`);
+      if (retiredModel(v)) throw new Error(`${v} is closed, closing or rising in price. Choose a Gemini 4 model.`);
       out.models[k] = v;
     }
   }
   if (patch.caps) {
     const c = patch.caps; out.caps = {};
-    const ranges = { maxOutputTokens: [256, 8192], thinkingBudget: [0, 8192], otherAiCallsPerDay: [0, 500], dailyTokenCeiling: [0, 1_000_000_000], liveSessionsPerNetworkPerHour: [1, 1000], liveConcurrentPerNetwork: [1, 100] };
+    const ranges = { answerTokens: [400, 8192], otherAiCallsPerDay: [0, 500], monthlyRupees: [1, 5000], lowDetailRupees: [0, 5000], talkRupees: [1, 200], everyoneMonthlyRupees: [0, 100_000_000], guestNamingsPerNetwork: [1, 100_000], dailyTokenCeiling: [0, 1_000_000_000], liveSessionsPerNetworkPerHour: [1, 1000], liveConcurrentPerNetwork: [1, 100] };
     for (const [k, v] of Object.entries(c)) {
       if (!ranges[k]) throw new Error(`Unknown cap: ${k}`);
       if (!int(v, ranges[k][0], ranges[k][1])) throw new Error(`${k} must be ${ranges[k][0]} to ${ranges[k][1]}`);
       out.caps[k] = v;
     }
+  }
+  if (patch.thinking) {
+    out.thinking = {};
+    for (const [k, v] of Object.entries(patch.thinking)) {
+      if (!(k in DEFAULT_SETTINGS.thinking)) throw new Error(`Unknown task: ${k}`);
+      if (!THINKING_LEVELS.includes(v)) throw new Error(`Thinking for ${k} must be ${THINKING_LEVELS.join(', ')}`);
+      out.thinking[k] = v;
+    }
+  }
+  if (patch.reviewBy) {
+    out.reviewBy = {};
+    for (const [k, v] of Object.entries(patch.reviewBy)) {
+      if (!(k in DEFAULT_SETTINGS.reviewBy)) throw new Error(`Unknown model slot: ${k}`);
+      if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(v))) throw new Error('Review dates look like 2027-06-01');
+      out.reviewBy[k] = v;
+    }
+  }
+  if (patch.prices) {
+    out.prices = {};
+    for (const [model, p] of Object.entries(patch.prices)) {
+      if (!/^gemini-[a-z0-9.-]{1,80}$/.test(model)) throw new Error(`Unknown model: ${String(model).slice(0, 60)}`);
+      out.prices[model] = {};
+      for (const [k, v] of Object.entries(p || {})) {
+        if (!PRICE_KEYS.includes(k)) throw new Error(`Unknown price: ${k}`);
+        if (typeof v !== 'number' || !(v >= 0 && v <= 1000)) throw new Error('Prices are dollars per million tokens, 0 to 1000');
+        out.prices[model][k] = v;
+      }
+    }
+  }
+  if (patch.rates) {
+    const v = patch.rates.inrPerUsd;
+    if (typeof v !== 'number' || !(v >= 20 && v <= 500)) throw new Error('Rupees per dollar must be 20 to 500');
+    out.rates = { inrPerUsd: v };
   }
   if (patch.guidance) {
     out.guidance = {};
@@ -174,6 +224,10 @@ export function validateExperiments(flags) {
   }
   return out;
 }
+
+/** Models whose "review by" date is 60 days away or less: look at Google's price and retirement pages. */
+export const reviewsDue = (settings, now = Date.now()) => Object.entries(settings.reviewBy || {})
+  .filter(([, date]) => Date.parse(date) - now <= 60 * 86_400_000).map(([task, date]) => ({ task, date, model: settings.models[task] }));
 
 // ------------------------------------------------------------------------- mount
 export function mountAdmin(app, deps) {
@@ -269,6 +323,8 @@ export function mountAdmin(app, deps) {
     }
     res.json({
       store: storeHealth(), policy: AI_POLICY_VERSION, flags,
+      month: { id: monthOf(), rupees: await everyoneThisMonth(), ceiling: settings.caps.everyoneMonthlyRupees },
+      reviews: reviewsDue(settings),
       ceiling: settings.caps.dailyTokenCeiling, tokensToday: global.exists ? global.get('tokens') || 0 : 0, callsToday: global.exists ? global.get('calls') || 0 : 0,
       last24h: { calls: logSnap.size, errors, tokens, activeExplorers: users.size, byTask, flagged, hourly, truncated: logSnap.size >= 2000 },
       queues: { review: queue.data().count, reported: reported.data().count, letters: letterReports.data().count, contentReports: contentReports.data().count },
@@ -304,7 +360,7 @@ export function mountAdmin(app, deps) {
     if (!snap.exists) throw Object.assign(new Error('Version not found'), { status: 404 });
     const before = { ...(snap.get('before') || {}) };
     delete before.updatedAt; delete before.updatedBy;
-    const patch = kind === 'flags' ? validateFlags(before) : validateSettings(before);
+    const patch = kind === 'flags' ? validateFlags(before) : validateSettings(before, { restoring: true });
     const next = await saveSection(kind, patch, req.admin);
     await audit(req.admin, `${kind}.rollback`, { to: req.params.id });
     res.json(next);
@@ -323,11 +379,10 @@ export function mountAdmin(app, deps) {
     if (req.query.flagged === '1') items = items.filter(i => i.status >= 400 || Object.values(i.flags || {}).some(Boolean) || i.blockReason || (i.finishReason && i.finishReason !== 'STOP'));
     res.json({ items, before: snap.size === n ? snap.docs[snap.size - 1].get('at')?.toMillis?.() : null });
   }));
-  router.get('/usage', wrap(async (req, res) => {
-    const day = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.day || '')) ? String(req.query.day) : today();
-    const snap = await db().collection('ai_usage').where('day', '==', day).limit(1000).get();
-    const items = snap.docs.map(docOut).sort((a, b) => ((b.identify || 0) + (b.other || 0) + (b.liveMs || 0) / 60_000 + (b.posts || 0)) - ((a.identify || 0) + (a.other || 0) + (a.liveMs || 0) / 60_000 + (a.posts || 0)));
-    res.json({ day, explorers: items.length, items: items.slice(0, 100) });
+  router.get('/month', wrap(async (req, res) => {
+    const month = /^\d{4}-\d{2}$/.test(String(req.query.month || '')) ? String(req.query.month) : monthOf();
+    const [list, settings] = await Promise.all([monthList(db(), month), getSettings()]);
+    res.json({ ...list, stop: settings.caps.monthlyRupees });
   }));
   router.get('/ai-quality', wrap(async (req, res) => {
     const snap = await db().collection('ai_feedback').orderBy('createdAt', 'desc').limit(Math.min(1000, Number(req.query.limit) || 500)).get();
@@ -492,7 +547,7 @@ export function mountAdmin(app, deps) {
     const uid = req.params.uid; if (!ID_RE.test(uid)) throw new Error('Bad account');
     const d = db();
     const [authUser, profile, usage, susp, logs, posts] = await Promise.all([
-      deps.auth().getUser(uid).catch(() => null), d.doc(`users/${uid}`).get(), d.doc(`ai_usage/${uid}_${today()}`).get(),
+      deps.auth().getUser(uid).catch(() => null), d.doc(`users/${uid}`).get(), d.doc(`ai_month/${uid}_${monthOf()}`).get(),
       d.doc(`suspended/${uid}`).get(), d.collection('ai_log').where('uid', '==', uid).orderBy('at', 'desc').limit(50).get(),
       d.collection('ecosystem_feed').where('userId', '==', uid).orderBy('timestamp', 'desc').limit(30).get(),
     ]);
@@ -504,7 +559,7 @@ export function mountAdmin(app, deps) {
         mfa: (authUser.multiFactor?.enrolledFactors || []).length > 0, claims: authUser.customClaims || {},
       } : null,
       profile: profile.exists ? plain(profile.data()) : null,
-      usageToday: usage.exists ? plain(usage.data()) : {},
+      usageMonth: usage.exists ? plain(usage.data()) : {},
       suspended: susp.exists ? plain(susp.data()) : null,
       aiLog: logs.docs.map(docOut), posts: posts.docs.map(docOut),
     });

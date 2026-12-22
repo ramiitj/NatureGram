@@ -2,7 +2,7 @@
  * Firebase App Check for the AI and publishing routes.
  *
  * The app sends `X-Firebase-AppCheck: <token>` (reCAPTCHA Enterprise / v3 on the web) on calls to
- * /api-proxy, /api/publish, /api/posts/:id/visibility and /api/live/*. For the live websocket,
+ * /api-proxy, /api/publish, /api/posts/:id/visibility. For the live websocket,
  * where browsers cannot set headers, the token travels as a path segment:
  * /api-proxy/ac/<token>/ws/... (stripped before the request reaches Gemini).
  *

@@ -24,8 +24,8 @@ const PANES: Record<Pane, { label: string; blurb: string }> = {
   letters: { label: 'Reported letters', blurb: 'Conversations an explorer has reported. Only these can be read.' },
   people: { label: 'People', blurb: 'Look up an explorer, see what they have been doing, and step in when needed.' },
   ai: { label: 'Governance', blurb: "The guide's instructions, the platform policy, the models and the messages explorers see." },
-  monitor: { label: 'Monitor', blurb: "Every call the guide makes, today's usage, and how often explorers correct it." },
-  controls: { label: 'Allowances & switches', blurb: 'Daily allowances, what is switched on for everyone, and spending limits.' },
+  monitor: { label: 'Monitor', blurb: "Every call the guide makes, what each explorer has used this month, and how often explorers correct it." },
+  controls: { label: 'Allowances & switches', blurb: 'Monthly allowances, what is switched on for everyone, and spending limits.' },
   experiments: { label: 'Experiments', blurb: 'Feature flags and A/B tests. Each explorer always lands in the same group.' },
   branding: { label: 'Branding', blurb: "NatureGram's mark in the browser tab and on home screens. The colour switch only changes the favicon and the home-screen icon, not the app's theme." },
   data: { label: 'Data explorer', blurb: 'Exports, maintenance jobs and a read-only look at the records.' },
@@ -226,6 +226,7 @@ const Overview: React.FC<{ go: (p: Pane) => void }> = ({ go }) => {
         <Stat label="Explorers using AI, 24 h" value={n(d.last24h.activeExplorers)} />
         <Stat label="Sightings shared today" value={n(d.postsToday)} />
         <Stat label="Tokens today" value={n(d.tokensToday)} hint={d.ceiling ? `${pctCeiling}% of the daily ceiling` : 'No daily ceiling set'} tone={pctCeiling > 80 ? 'warn' : undefined} />
+        {d.month && <Stat label="AI spending this month" value={`₹${n(Math.round(d.month.rupees))}`} hint={d.month.ceiling ? `of ₹${n(d.month.ceiling)} for everyone, before tax` : 'No ceiling set'} tone={d.month.ceiling && d.month.rupees > d.month.ceiling * 0.8 ? 'warn' : undefined} />}
         <Stat label="Waiting for review" value={d.queues.review} onClick={() => go('review')} hint={d.queues.review ? 'Open the review desk' : 'Nothing waiting'} tone={d.queues.review ? 'warn' : undefined} />
         <Stat label="Reported sightings" value={d.queues.reported} onClick={() => go('review')} hint={d.queues.reported ? 'See the reports' : 'No reports'} tone={d.queues.reported ? 'warn' : undefined} />
         <Stat label="Reported letters" value={d.queues.letters} onClick={() => go('letters')} hint={d.queues.letters ? 'See the reports' : 'No reports'} tone={d.queues.letters ? 'warn' : undefined} />
@@ -239,6 +240,9 @@ const Overview: React.FC<{ go: (p: Pane) => void }> = ({ go }) => {
           </div>
         </Card>
       </div>
+      {d.reviews?.length > 0 && (
+        <Notice tone="warn">Check Google's current prices and closing dates for {[...new Set(d.reviews.map((r: any) => r.model))].join(', ')}: the review date is {d.reviews[0].date}. Then set a new date under AI governance, Models.</Notice>
+      )}
       <Card title="As things stand">
         <div className="flex flex-wrap gap-2 text-sm">
           {SWITCHES.map(([k, label]) => (
@@ -246,13 +250,23 @@ const Overview: React.FC<{ go: (p: Pane) => void }> = ({ go }) => {
               <span aria-hidden="true" className={`w-2 h-2 rounded-full ${d.flags[k] ? 'bg-stone-700' : 'border border-amber-700'}`} />{label}: {d.flags[k] ? 'on' : 'off'}
             </span>
           ))}
-          <span className="px-2.5 py-1 rounded-full bg-stone-100 text-stone-800 tabular-nums">Daily: {d.flags.allowances.postsPerDay} sightings · {d.flags.allowances.liveMinutesPerDay} live min · {d.flags.allowances.identificationsPerDay} identifications</span>
+          <span className="px-2.5 py-1 rounded-full bg-stone-100 text-stone-800 tabular-nums">Each month: {d.flags.allowances.talksPerMonth} talks · {d.flags.allowances.namingsPerMonth} namings · {d.flags.allowances.sharesPerMonth} shares</span>
           <span className="px-2.5 py-1 rounded-full bg-stone-100 text-stone-800 tabular-nums">Policy v{d.policy}</span>
         </div>
       </Card>
     </div>
   );
 };
+
+/** [setting, label, lowest, highest]: the same ranges the server checks. */
+const ALLOWANCES: [string, string, number, number][] = [
+  ['talksPerMonth', 'Talks with the guide per month', 0, 100],
+  ['talkSeconds', 'Seconds per talk', 60, 600],
+  ['namingsPerMonth', 'Namings per month', 1, 1000],
+  ['sharesPerMonth', 'Shared sightings per month', 1, 500],
+  ['guestNamingsPerMonth', 'Namings for a guest per month', 0, 100],
+  ['privateSavesPerDay', 'Private saves ("Only me") per day', 20, 2000],
+];
 
 const Controls: React.FC = () => {
   const [flags, setFlags] = useState<any>(null);
@@ -275,8 +289,8 @@ const Controls: React.FC = () => {
   const saveAllowances = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    const allowances = { postsPerDay: Number(f.get('posts')), liveMinutesPerDay: Number(f.get('live')), identificationsPerDay: Number(f.get('ids')), privateSavesPerDay: Number(f.get('private')) };
-    if (allowances.postsPerDay < 1 || allowances.identificationsPerDay < 1) { setMsg('Sightings and identifications need at least 1 a day, or nobody could share or name anything.'); return; }
+    const allowances: any = {};
+    for (const [k] of ALLOWANCES) allowances[k] = Number(f.get(k));
     setPending({ kind: 'allowances', body: allowances });
   };
   const saveCaps = (e: React.FormEvent<HTMLFormElement>) => {
@@ -295,25 +309,26 @@ const Controls: React.FC = () => {
     } catch (err: any) { setMsg(err.message); }
   };
   const CAPS: Record<string, string> = {
-    otherAiCallsPerDay: 'Other AI calls per account per day (descriptions, curation, summaries)', maxOutputTokens: 'Longest AI answer (tokens)',
-    thinkingBudget: 'Thinking budget per answer (tokens)', dailyTokenCeiling: 'Daily token ceiling for everyone (0 = none)',
+    monthlyRupees: 'Most AI rupees per person per month', lowDetailRupees: 'Use cheaper picture detail from (rupees)',
+    talkRupees: 'Most rupees for one talk', everyoneMonthlyRupees: 'Most AI rupees for everyone per month (0 = none)',
+    otherAiCallsPerDay: 'Summaries and species facts per account per day', answerTokens: 'Longest AI answer (tokens)',
+    dailyTokenCeiling: 'Daily token ceiling for everyone (0 = none)', guestNamingsPerNetwork: 'Guest namings per network per month',
     liveSessionsPerNetworkPerHour: 'Live sessions per network per hour', liveConcurrentPerNetwork: 'Live sessions open at once per network',
   };
   return (
     <div className="space-y-4">
       {msg && <Notice>{msg}</Notice>}
-      <Card title="Daily allowance for every account">
+      <Card title="Monthly allowance for every account">
         <form onSubmit={saveAllowances} className="grid sm:grid-cols-3 gap-3 items-end">
-          <label className="text-sm text-stone-700">Sightings shared per day<input name="posts" type="number" min={1} max={100} defaultValue={flags.allowances.postsPerDay} className={`${INPUT} tabular-nums`} /></label>
-          <label className="text-sm text-stone-700">Live guide minutes per day<input name="live" type="number" min={0} max={240} defaultValue={flags.allowances.liveMinutesPerDay} className={`${INPUT} tabular-nums`} /></label>
-          <label className="text-sm text-stone-700">AI identifications per day<input name="ids" type="number" min={1} max={500} defaultValue={flags.allowances.identificationsPerDay} className={`${INPUT} tabular-nums`} /></label>
-          <label className="text-sm text-stone-700">Private saves ("Only me") per day<input name="private" type="number" min={20} max={2000} defaultValue={flags.allowances.privateSavesPerDay ?? 200} className={`${INPUT} tabular-nums`} /></label>
+          {ALLOWANCES.map(([k, label, min, max]) => (
+            <label key={k} className="text-sm text-stone-700">{label}<input name={k} type="number" min={min} max={max} defaultValue={flags.allowances[k]} className={`${INPUT} tabular-nums`} /></label>
+          ))}
           <Btn tone="primary" type="submit" className="sm:col-span-3 justify-self-start">Save allowances</Btn>
         </form>
         {pending?.kind === 'allowances' && (
-          <Ask question={`Apply to every account now: ${pending.body.postsPerDay} sightings shared, ${pending.body.liveMinutesPerDay} live minutes and ${pending.body.identificationsPerDay} identifications a day?`} yes="Apply to everyone" onNo={() => setPending(null)} onYes={applyPending} />
+          <Ask question={`Apply to every account now: ${pending.body.talksPerMonth} talks, ${pending.body.namingsPerMonth} namings and ${pending.body.sharesPerMonth} shares a month?`} yes="Apply to everyone" onNo={() => setPending(null)} onYes={applyPending} />
         )}
-        <p className="text-xs text-stone-500 mt-3">No exceptions. Counted on the server per account per day, resetting at 5:30 am India time (midnight UTC). Private saves are counted separately from shares. An identification is one photo, sound or clip the guide names.</p>
+        <p className="text-xs text-stone-500 mt-3">No exceptions. Counted on the server per account, across all devices, starting again on the 1st (India time). If someone's AI cost reaches the rupee limit below first, their counts stop there.</p>
       </Card>
       <Card title="Switches for everyone">
         <ul className={`divide-y ${DIVIDE}`}>
@@ -346,7 +361,7 @@ const Controls: React.FC = () => {
 };
 
 const PROMPT_LABELS: Record<string, string> = {
-  live: 'Live guide', identify: 'Identification', describe: 'Research descriptors', curate: 'Feed curation', synthesize: 'Multi-capture summary', moderate: 'Photo check before sharing',
+  live: 'Live guide', identify: 'Identification', describe: 'Species facts', synthesize: 'Multi-capture summary', moderate: 'Photo check before sharing',
 };
 const GUIDANCE_LABELS: Record<string, string> = {
   people: 'Person in frame', faces: 'Face visible', plates: 'Number plate visible', screen: 'Screen or document', notNature: 'No living subject',
@@ -375,6 +390,20 @@ const AiGovernance: React.FC = () => {
     if (!pending) return;
     const { patch, what } = pending; setPending(null);
     try { await api('/settings', { method: 'PUT', body: patch }); await load(); setMsg(`${what[0].toUpperCase() + what.slice(1)} saved. The previous version is in History.`); } catch (e: any) { setMsg(e.message); }
+  };
+  const saveModels = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const patch: any = { models: {}, thinking: {}, reviewBy: {}, prices: {}, rates: {} };
+    new FormData(e.currentTarget).forEach((raw, name) => {
+      const v = String(raw).trim();
+      const [kind, ...rest] = name.split('.'); const key = rest.join('.');
+      if (kind === 'model') patch.models[key] = v;
+      else if (kind === 'thinking') patch.thinking[key] = v;
+      else if (kind === 'review') patch.reviewBy[key] = v;
+      else if (kind === 'price') { const [m, k] = key.split('|'); (patch.prices[m] ||= {})[k] = Number(v); }
+      else if (kind === 'inr') patch.rates.inrPerUsd = Number(v);
+    });
+    ask(patch, 'models and prices');
   };
   const rollback = async (id: string) => {
     setRestoring(null);
@@ -418,11 +447,34 @@ const AiGovernance: React.FC = () => {
       )}
       {tab === 'models' && (
         <Card title="Models">
-          <form onSubmit={e => { e.preventDefault(); const f = new FormData(e.currentTarget); const models: any = {}; Object.keys(s.models).forEach(k => { models[k] = String(f.get(k)).trim(); }); ask({ models }, 'models'); }} className="grid sm:grid-cols-2 gap-3">
-            {Object.keys(s.models).map(k => <label key={k} className="text-sm text-stone-700">{PROMPT_LABELS[k] || k}<input name={k} defaultValue={s.models[k]} className={`${INPUT} font-mono text-xs`} /></label>)}
-            <div className="sm:col-span-2 flex flex-wrap"><Btn tone="primary" type="submit">Save models</Btn>{confirmBar}</div>
+          <form onSubmit={saveModels} className="space-y-5">
+            <ul className={`divide-y ${DIVIDE}`}>
+              {Object.keys(s.models).map(k => (
+                <li key={k} className="py-3 grid sm:grid-cols-[1fr_9rem_10rem] gap-3">
+                  <label className="text-sm text-stone-700">{PROMPT_LABELS[k] || k}<input name={`model.${k}`} defaultValue={s.models[k]} className={`${INPUT} font-mono text-xs`} /></label>
+                  {k in s.thinking
+                    ? <label className="text-sm text-stone-700">Thinking<select name={`thinking.${k}`} defaultValue={s.thinking[k]} className={INPUT}>{['minimal', 'low', 'medium', 'high'].map(l => <option key={l} value={l}>{l}</option>)}</select></label>
+                    : <span className="hidden sm:block" />}
+                  {k in s.reviewBy && <label className="text-sm text-stone-700">Check again by<input name={`review.${k}`} type="date" defaultValue={s.reviewBy[k]} className={`${INPUT} tabular-nums`} /></label>}
+                </li>
+              ))}
+            </ul>
+            <div>
+              <p className="text-sm font-medium text-stone-800">Prices, in dollars per million tokens</p>
+              <p className="text-xs text-stone-500 mt-1 mb-2">Used to count each person's rupees. Change them when Google does.</p>
+              {Object.keys(s.prices).map(m => (
+                <fieldset key={m} className="py-2">
+                  <legend className="font-mono text-xs text-stone-700">{m}</legend>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-1">
+                    {Object.keys(s.prices[m]).map(k => <label key={k} className="text-xs text-stone-600">{k}<input name={`price.${m}|${k}`} type="number" step="any" min={0} max={1000} defaultValue={s.prices[m][k]} className={`${INPUT} tabular-nums`} /></label>)}
+                  </div>
+                </fieldset>
+              ))}
+              <label className="block text-sm text-stone-700 max-w-[12rem] mt-2">Rupees per dollar<input name="inr" type="number" step="any" min={20} max={500} defaultValue={s.rates.inrPerUsd} className={`${INPUT} tabular-nums`} /></label>
+            </div>
+            <div className="flex flex-wrap"><Btn tone="primary" type="submit">Save models and prices</Btn>{confirmBar}</div>
           </form>
-          <p className="text-xs text-stone-500 mt-3">Only Gemini model names are accepted. The live guide needs a native-audio model (models/…).</p>
+          <p className="text-xs text-stone-500 mt-3">Only Gemini 4 class model names are accepted; older ones are closing or rising in price. The live guide needs a Live model (models/…).</p>
         </Card>
       )}
       {tab === 'guidance' && (
@@ -470,15 +522,15 @@ const Monitor: React.FC<{ openUser: (uid: string) => void }> = ({ openUser }) =>
     try { const r = await api(`/ai-log?${q}`); setRows(p => (more ? [...p, ...r.items] : r.items)); setBefore(r.before); } catch (e: any) { setMsg(e.message); } finally { setLoaded(true); }
   }, [task, flagged, before]);
   useEffect(() => { if (view === 'log') load(false); /* eslint-disable-next-line */ }, [task, flagged, view]);
-  useEffect(() => { if (view === 'usage') api('/usage').then(setUsage).catch(e => setMsg(e.message)); }, [view]);
+  useEffect(() => { if (view === 'usage') api('/month').then(setUsage).catch(e => setMsg(e.message)); }, [view]);
   const loadQuality = useCallback(() => api('/ai-quality?limit=1000').then(r => r.items), []);
   return (
     <div className="space-y-4">
-      <Tabs<typeof view> label="AI monitor" value={view} onChange={setView} items={[['log', 'Every AI call'], ['usage', "Today's usage by explorer"], ['quality', 'Identification quality']]} />
+      <Tabs<typeof view> label="AI monitor" value={view} onChange={setView} items={[['log', 'Every AI call'], ['usage', 'This month by explorer'], ['quality', 'Identification quality']]} />
       {msg && <Notice tone="warn">{msg}</Notice>}
       {view === 'log' && (
         <Card actions={<div className="flex flex-wrap gap-2 items-center text-sm w-full sm:w-auto">
-          <select value={task} onChange={e => setTask(e.target.value)} aria-label="Task" className="bg-white border border-stone-300 rounded-lg px-2 py-1.5 text-sm"><option value="">All tasks</option>{['ng-identify', 'ng-describe', 'ng-curate', 'ng-synthesize', 'live', 'moderate', 'blocked'].map(t => <option key={t}>{t}</option>)}</select>
+          <select value={task} onChange={e => setTask(e.target.value)} aria-label="Task" className="bg-white border border-stone-300 rounded-lg px-2 py-1.5 text-sm"><option value="">All tasks</option>{['ng-identify', 'ng-describe', 'ng-synthesize', 'live', 'moderate', 'blocked'].map(t => <option key={t}>{t}</option>)}</select>
           <label className="flex items-center gap-1.5 text-stone-700"><input type="checkbox" checked={flagged} onChange={e => setFlagged(e.target.checked)} className="accent-stone-800" />Only unusual</label>
           <Btn onClick={() => load(false)} className="ml-auto sm:ml-0 min-h-[34px] px-3">Refresh</Btn>
         </div>}>
@@ -508,18 +560,19 @@ const Monitor: React.FC<{ openUser: (uid: string) => void }> = ({ openUser }) =>
         </Card>
       )}
       {view === 'usage' && (
-        !usage ? <Loading label="Counting today's usage" /> : (
-          <Card title={`${usage.explorers} explorers used something today (${usage.day})`}>
-            {usage.items.length === 0 ? <Quiet glyph="tracks">No one has used the guide yet today.</Quiet> : (
+        !usage ? <Loading label="Counting this month" /> : (
+          <Card title={`${usage.explorers} explorers used something in ${usage.month}`}>
+            {usage.items.length === 0 ? <Quiet glyph="tracks">No one has used the guide yet this month.</Quiet> : (
               <div tabIndex={0} role="region" aria-label="Table, scrolls sideways" className="overflow-x-auto">
                 <table className="w-full text-sm text-stone-800">
-                  <thead><tr className="text-left"><th className={TH}>Explorer</th><th className={`${TH} text-right`}>Identifications</th><th className={`${TH} text-right`}>Other AI</th><th className={`${TH} text-right`}>Live min</th><th className={`${TH} text-right`}>Shared</th></tr></thead>
+                  <thead><tr className="text-left"><th className={TH}>Explorer</th><th className={`${TH} text-right`}>AI cost (limit ₹{usage.stop})</th><th className={`${TH} text-right`}>Talks</th><th className={`${TH} text-right`}>Namings</th><th className={`${TH} text-right`}>Shared</th></tr></thead>
                   <tbody>{usage.items.map((u: any) => (
-                    <tr key={u.id} className={`border-t ${RULE} tabular-nums`}><td className="py-1.5 pr-3"><button onClick={() => openUser(u.uid)} className={`${linkCls} font-mono text-xs`}>{String(u.uid).slice(0, 10)}</button></td><td className="pr-3 text-right">{u.identify || 0}</td><td className="pr-3 text-right">{u.other || 0}</td><td className="pr-3 text-right">{Math.ceil((u.liveMs || 0) / 60000)}</td><td className="pr-3 text-right">{u.posts || 0}</td></tr>
+                    <tr key={u.uid} className={`border-t ${RULE} tabular-nums`}><td className="py-1.5 pr-3 whitespace-nowrap"><button onClick={() => openUser(u.uid)} className={`${linkCls} font-mono text-xs`}>{String(u.uid).slice(0, 10)}</button>{u.guest ? ' (guest)' : ''}</td><td className="pr-3 text-right">₹{u.inr.toFixed(2)}</td><td className="pr-3 text-right">{u.talks}</td><td className="pr-3 text-right">{u.namings}</td><td className="pr-3 text-right">{u.shares}</td></tr>
                   ))}</tbody>
                 </table>
               </div>
             )}
+            {usage.truncated && <p className="text-xs text-stone-500 mt-2">Showing the first 1,000 accounts read.</p>}
           </Card>
         )
       )}
@@ -925,7 +978,7 @@ const People: React.FC<{ uid: string | null; setUid: (u: string | null) => void 
                 <Fact k="Email">{detail.auth?.email || (detail.auth?.anonymous ? 'guest' : '–')} {detail.auth?.emailVerified ? '(verified)' : ''}</Fact>
                 <Fact k="Sign-in">{detail.auth?.providers?.join(', ') || 'guest'}{detail.auth?.mfa ? ' · two-step on' : ''}</Fact>
                 <Fact k="Joined / last seen"><span className="tabular-nums">{detail.auth?.created} / {detail.auth?.lastSignIn}</span></Fact>
-                <Fact k="Today"><span className="tabular-nums">{detail.usageToday.identify || 0} identifications · {detail.usageToday.other || 0} other AI · {Math.ceil((detail.usageToday.liveMs || 0) / 60000)} live min · {detail.usageToday.posts || 0} shared</span></Fact>
+                <Fact k="This month"><span className="tabular-nums">{detail.usageMonth.talks || 0} talks · {detail.usageMonth.namings || 0} namings · {detail.usageMonth.shares || 0} shared · ₹{(detail.usageMonth.inr || 0).toFixed(2)} of AI</span></Fact>
                 <Fact k="Status">{detail.suspended ? <span className="text-red-700 font-medium">Suspended ({detail.suspended.reason || 'no reason given'})</span> : 'Active'}</Fact>
               </dl>
               <div className="flex gap-2 flex-wrap mt-4">
@@ -1124,7 +1177,6 @@ const Security: React.FC = () => {
           <Line k="Allowances when the database is down">{sec.env.quotaFailOpen ? <b className="text-amber-800 font-medium">Allowed (development setting, turn it off)</b> : 'Refused (safe)'}</Line>
           <Line k="App Check">{sec.runtime?.appCheck ? <span className="tabular-nums">{sec.runtime.appCheck.mode} (since restart: {sec.runtime.appCheck.ok} verified, {sec.runtime.appCheck.missing} without a token, {sec.runtime.appCheck.invalid} invalid)</span> : sec.env.appCheck}</Line>
           {sec.runtime?.leases && <Line k="Live sessions counted across servers">{sec.runtime.leases.shared ? 'Yes' : <b className="text-amber-800 font-medium">No, this server counts on its own{sec.runtime.leases.lastError ? ` (${sec.runtime.leases.lastError})` : ''}</b>}</Line>}
-          {sec.runtime && <Line k="Live connection">{sec.runtime.liveDirect ? 'Direct to Gemini with one-use tokens' : 'Through this server'}</Line>}
           {sec.runtime && <Line k="When the image check is down">{sec.runtime.moderationFailOpen ? 'Publish and queue for a look' : 'Hold for review'}</Line>}
         </ul>
       </Card>

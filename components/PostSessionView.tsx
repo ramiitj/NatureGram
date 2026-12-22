@@ -6,7 +6,8 @@ import { WonderBurst } from './Wonder';
 import { track } from '../services/analytics';
 import React, { useState, useEffect, useRef } from 'react';
 import { Snapshot, UserMode } from '../types.ts';
-import { FirebaseService, PublishError, getMyAllowance } from '../services/firebaseService.ts';
+import { FirebaseService, PublishError } from '../services/firebaseService.ts';
+import { useMyMonth } from '../services/monthly.ts';
 import { rotateImageBlob } from '../services/imageUtils.ts';
 import { GenAiService } from '../services/genAiService.ts';
 import { GeminiLiveService } from '../services/geminiLiveService.ts';
@@ -42,7 +43,7 @@ interface PostSessionViewProps {
 }
 
 /** Lines the app writes when a session ends on its own; they are not the guide's notes. */
-const SYSTEM_SUMMARY = /^(exploration concluded|we closed the notebook on a good walk|session ended|unfinished (expedition|sighting)|that's today's live time)/i;
+const SYSTEM_SUMMARY = /^(exploration concluded|we closed the notebook on a good walk|session ended|unfinished (expedition|sighting)|that's today's live time|the lens (closed|rested)|the guide (rested|stopped)|that('s| is) the end of this talk)/i;
 const guideNotesOf = (summary?: string) => {
   const t = (summary || '').trim();
   return t && !SYSTEM_SUMMARY.test(t) ? t : '';
@@ -86,7 +87,8 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
   // When a capture is held back: the fix to show, and whether the explorer may ask for a review instead
   const [reviewOffer, setReviewOffer] = useState<null | { mode: 'stitch' | 'separate' }>(null);
   const [heldMessage, setHeldMessage] = useState('');
-  const [sharesLeft, setSharesLeft] = useState<number | null>(null);
+  const { month } = useMyMonth();
+  const sharesLeft = month && !month.guest ? month.shares.left : null;
   /** The server refused the note's words: its message, shown by the note, word for word */
   const [captionError, setCaptionError] = useState('');
   // Teen mode: the place is never shown (the server hides it too)
@@ -105,7 +107,6 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
   const [lookingIds, setLookingIds] = useState<Set<string>>(new Set());
   const startedLookRef = useRef<Set<string>>(new Set());
   const detailsRef = useRef<HTMLDetailsElement>(null);
-  useEffect(() => { getMyAllowance().then(a => { if (a) setSharesLeft(Math.max(0, a.posts.limit - a.posts.used)); }); }, []);
   const [newSpecies, setNewSpecies] = useState<string[]>([]);
   const [lifeListTotal, setLifeListTotal] = useState(0);
   const [publishedThumb, setPublishedThumb] = useState<string | null>(null);
@@ -501,7 +502,7 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
         if (!(e instanceof UploadStopped && e.reason === 'cancelled')) console.error('Publish failed', e);
         // Some captures went out before this one failed: say how far it got; trying again shares the rest
         const done = Array.from(selectedIndices).filter(i => snapshots[i] && publishedIdsRef.current.has(snapshots[i].id)).length;
-        const partial = done > 0 && total > 0 ? `${done} of ${total} shared. Try again to share the rest. ` : '';
+        const partial = done > 0 && total > 0 ? `${done} of ${total} shared. ${e instanceof PublishError && e.code === 'allowance' ? '' : 'Try again to share the rest. '}` : '';
         if (e instanceof PublishError) {
             // The server says what to fix: crop, retake, change the words, or wait for tomorrow's allowance
             track('post_held', { code: e.code });
@@ -1071,9 +1072,9 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
                   </p>
               )}
               {/* "Only me" saves don't use the sharing allowance, so it's only mentioned for public shares */}
-              {postToFeed && sharesLeft !== null && !publishError && (
+              {postToFeed && sharesLeft !== null && sharesLeft <= 3 && !publishError && (
                   <p className="mb-3 ng-caption text-center">
-                      {sharesLeft === 0 ? "You've shared today's sightings. You can still keep this one with Only me, or share it tomorrow." : `You can share ${sharesLeft} more sighting${sharesLeft === 1 ? '' : 's'} with everyone today.`}
+                      {sharesLeft === 0 ? `You've shared ${month!.shares.limit} sightings this month. Save this one with "Only me" and share it from ${month!.resetsOn}.` : `You can share ${sharesLeft} more this month.${!combine && remainingToShare > sharesLeft ? ` Choose ${sharesLeft}, or combine them into one sighting.` : ''}`}
                   </p>
               )}
               {waitingForGuide && waitTimedOut && !publishError && (

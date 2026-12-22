@@ -2,7 +2,7 @@
  * NatureGram AI governance layer (server-side, non-bypassable).
  *
  * The phone never decides how the AI behaves. For every call the server:
- *  - accepts only NatureGram's own tasks (ng-identify, ng-describe, ng-curate, ng-synthesize),
+ *  - accepts only NatureGram's own tasks (ng-identify, ng-describe, ng-synthesize),
  *    never a raw model name, and only the generateContent method;
  *  - replaces the instructions with the admin's prompt for that task plus the platform policy;
  *  - passes anything an explorer wrote (captions, labels, notes) as quoted DATA, never as instructions;
@@ -14,19 +14,19 @@
  * Prompts, policy, models and caps come from admin settings (server/settings.js).
  */
 import { SCHEMAS } from './aiDefaults.js';
+import { BACKUP_LIVE_MODEL } from './gemini.js';
 
-export const AI_POLICY_VERSION = '2026.11-3';
+export const AI_POLICY_VERSION = '2026.12-1';
 
 export const TASKS = Object.freeze({
   'ng-identify': { key: 'identify', counter: 'identify', media: /^(image|audio|video)\//, temperature: 0.2 },
   'ng-describe': { key: 'describe', counter: 'other', media: null, temperature: 0.2 },
-  'ng-curate': { key: 'curate', counter: 'other', media: null, temperature: 0.3 },
   'ng-synthesize': { key: 'synthesize', counter: 'other', media: null, temperature: 0.4 },
 });
 
 const LIVE_TOOL_NAMES = new Set(['set_camera_state', 'switch_camera', 'adjust_optical_settings', 'trigger_capture', 'get_session_status', 'end_session']);
-const LIVE_SETUP_KEYS = new Set(['model', 'realtimeInputConfig', 'inputAudioTranscription', 'outputAudioTranscription', 'contextWindowCompression', 'sessionResumption',
-  'realtime_input_config', 'input_audio_transcription', 'output_audio_transcription', 'context_window_compression', 'session_resumption']);
+const LIVE_SETUP_KEYS = new Set(['model', 'realtimeInputConfig', 'inputAudioTranscription', 'outputAudioTranscription', 'sessionResumption',
+  'realtime_input_config', 'input_audio_transcription', 'output_audio_transcription', 'session_resumption']);
 const LIVE_GEN_KEYS = new Set(['responseModalities', 'speechConfig', 'temperature', 'response_modalities', 'speech_config']);
 const LIVE_CLIENT_KEYS = new Set(['realtimeInput', 'clientContent', 'toolResponse', 'realtime_input', 'client_content', 'tool_response']);
 const LIVE_ALLOWED_MODELS = /^models\/gemini-[a-z0-9.-]{1,80}$/;
@@ -93,6 +93,13 @@ export function governGenerateRequest(pathname) {
   return { ok: true, version, task: requested, spec: task, method };
 }
 
+/** The one species name in a request for facts: letters, spaces and hyphens only. */
+export const speciesIn = (text) => {
+  const m = /Organisms?:\s*([^\n]+)/i.exec(String(text || ''));
+  const name = (m?.[1] || '').split(',')[0].replace(/[^\p{L}\p{M}\s'’.-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  return name.length >= 3 ? name : null;
+};
+
 /** The model the admin chose for a task, resolved on the server. */
 export const modelFor = (settings, taskName) => settings.models[TASKS[taskName].key];
 
@@ -126,6 +133,11 @@ export function governGenerateBody(taskName, body, settings) {
       : kinds.has('audio') ? 'Identify the sources of the sounds in this field recording (species by call or song where possible).'
       : 'Identify the organisms in this field photo and describe what they are doing.';
     parts.push({ text: ask + (near && !/^-?\d/.test(near) ? `\n${asData('Approximate area (use only to consider plausible species, never repeat it as fact)', near, 80)}` : '') });
+  } else if (taskName === 'ng-describe') {
+    // Facts about the species itself, so one answer serves everyone who finds it
+    const name = speciesIn(joined);
+    if (!name) throw Object.assign(new Error('No species to describe.'), { status: 400 });
+    parts.push({ text: `Give general, literature-level facts about the species named below: they describe the species, not one recording of it. Use "unknown" for any field you are not confident about. Never invent precise numbers; give a frequency range only if the species' vocal range is well documented.\n${asData('Species name', name, 80)}` });
   } else {
     parts.push({ text: asData('DATA', joined, 6000) });
   }
@@ -137,7 +149,7 @@ export function governGenerateBody(taskName, body, settings) {
       responseMimeType: 'application/json',
       responseSchema: SCHEMAS[spec.key],
       temperature: spec.temperature,
-      maxOutputTokens: Math.max(256, Math.min(8192, Number(settings.caps.maxOutputTokens) || 2048)),
+      maxOutputTokens: Math.max(256, Math.min(8192, Number(settings.caps.answerTokens) || 1200)),
     },
     safetySettings: SAFETY_SETTINGS,
   };
@@ -145,14 +157,16 @@ export function governGenerateBody(taskName, body, settings) {
 
 // The safety question travels with the image so it applies even when the admin's saved moderation
 // prompt predates it. The answer is a fixed boolean in the schema, never free text.
-const MODERATION_ASK = 'Check this image. Also set unsafe=true if it shows graphic injury or gore, nudity or sexual content, hate symbols, or cruelty to animals; otherwise unsafe=false.';
+const moderationAsk = (n) => (n === 1
+  ? 'Check this image. Also set unsafe=true if it shows graphic injury or gore, nudity or sexual content, hate symbols, or cruelty to animals; otherwise unsafe=false.'
+  : `Check these ${n} images, each one carefully. Answer for all of them together: set people, faces, plates, screen or unsafe to true if ANY of the images shows it, and naturalSubject to false if ANY of them has no natural subject. unsafe means graphic injury or gore, nudity or sexual content, hate symbols, or cruelty to animals.`);
 
-/** Request body for the server's own pre-publish image check. */
-export function moderationBody(settings, base64, mimeType) {
+/** Request body for the server's own check before sharing: every picture of a sighting in one request. */
+export function moderationBody(settings, images) {
   return {
-    contents: [{ role: 'user', parts: [{ inlineData: { data: base64, mimeType } }, { text: MODERATION_ASK }] }],
+    contents: [{ role: 'user', parts: [...images.map(i => ({ inlineData: { data: i.data, mimeType: i.mimeType } })), { text: moderationAsk(images.length) }] }],
     systemInstruction: { parts: [{ text: `${settings.prompts.moderate}\n\n${policyText(settings)}` }] },
-    generationConfig: { responseMimeType: 'application/json', responseSchema: SCHEMAS.moderate, temperature: 0, maxOutputTokens: 256 },
+    generationConfig: { responseMimeType: 'application/json', responseSchema: SCHEMAS.moderate, temperature: 0, maxOutputTokens: 1024 },
     safetySettings: SAFETY_SETTINGS,
   };
 }
@@ -180,8 +194,17 @@ export const findPolicyBreach = (text) => {
 export const safetyRefusal = (phrase) =>
   `Your note says "${String(phrase || '').trim().slice(0, 60)}". NatureGram doesn't publish advice on eating, touching or using wild things as medicine; describe what the plant or animal does instead (for example "bulbuls feed on the berries").`;
 
-/** Govern the first frame of a live session. */
-export function governLiveSetup(msg, settings) {
+/**
+ * Trimming older words and pictures keeps a talk's cost from growing with every reply, and lifts
+ * Google's own two-minute limit for talks with video.
+ */
+const TRIM = { triggerTokens: '6000', slidingWindow: { targetTokens: '3000' } };
+
+/**
+ * Govern the first frame of a live session. `step` is used when Google refuses a setup:
+ * 0 as intended, 1 without the optional parts, 2 the backup model.
+ */
+export function governLiveSetup(msg, settings, step = 0) {
   if (!msg || typeof msg !== 'object' || !msg.setup || typeof msg.setup !== 'object') {
     throw new Error('First message must be a setup frame');
   }
@@ -190,7 +213,7 @@ export function governLiveSetup(msg, settings) {
   for (const [k, v] of Object.entries(src)) if (LIVE_SETUP_KEYS.has(k)) setup[k] = v;
 
   const wanted = settings.models.live;
-  setup.model = LIVE_ALLOWED_MODELS.test(wanted) ? wanted : 'models/gemini-2.5-flash-native-audio-latest';
+  setup.model = step < 2 && LIVE_ALLOWED_MODELS.test(wanted) ? wanted : BACKUP_LIVE_MODEL;
 
   const context = textOf(src.systemInstruction || src.system_instruction)
     .replace(/## NATUREGRAM PLATFORM POLICY[\s\S]*$/m, '')
@@ -213,6 +236,8 @@ export function governLiveSetup(msg, settings) {
   // The words of both sides, for the captions and the transcript button
   setup.inputAudioTranscription = {};
   setup.outputAudioTranscription = {};
+  setup.contextWindowCompression = step === 0 ? TRIM : { slidingWindow: {} };
+  if (step > 0) { delete gen.speechConfig; delete gen.speech_config; }
 
   return { setup };
 }

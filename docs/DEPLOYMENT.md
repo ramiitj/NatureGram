@@ -112,11 +112,11 @@ Run it with credentials for `biostream-6490a` (Application Default Credentials o
 **Recommended:** enable two-step sign-in. Firebase console → Authentication → Sign-in method → Advanced → **SMS multi-factor** (needs Identity Platform). Enrol Ram's account, then switch on **Require two-step sign-in** in Audit & security.
 
 ### 5. Automatic clean-up (TTL policies)
-Firestore → TTL: add policies on field `expireAt` for collection groups `ai_usage`, `ai_log` and `ai_results`.
+Firestore → TTL: add policies on field `expireAt` for collection groups `ai_usage`, `ai_log`, `ai_results`, `ai_month`, `ai_carry`, `ai_net` and `live_leases`.
 
 ### 6. Protect against surprises
 - **Backups:** Firestore → Disaster recovery → turn on point-in-time recovery and a daily backup schedule.
-- **Billing alerts:** Cloud Billing → Budgets & alerts on the project (for example at 50%, 90% and 100% of a monthly budget). The admin console's daily token ceiling is a second guard.
+- **Billing alerts:** Cloud Billing → Budgets & alerts on the project (for example at 50%, 90% and 100% of a monthly budget). The app has its own guards: ₹42 of AI per person per month, ₹20,000 for everyone per month (an email to `ADMIN_EMAIL` at 80%), both in the admin console → Controls.
 - **App Check (optional, later):** register the web app with reCAPTCHA Enterprise in Firebase App Check, run in monitoring mode for two weeks, then enforce for Firestore and Storage.
 
 ### 7. One-off jobs
@@ -125,7 +125,7 @@ Firestore → TTL: add policies on field `expireAt` for collection groups `ai_us
 - Older posts have no `moderation` field. They stay as they are; when an explorer moves one from the journal to the feed, the server checks its picture first.
 
 ### What changes for explorers
-- Daily allowance for everyone, no exceptions: 3 shares, 3 live minutes, 15 identifications (admin-settable). The app shows what is left.
+- Monthly allowance for everyone, no exceptions: 3 talks of 2 minutes, 12 namings, 4 shares (admin-settable), starting again on the 1st, India time. The Lens sheet shows what is left.
 - A capture with a person, face, number plate or screen, or without a living subject, is held back with a message saying how to fix it; the explorer can ask for a review instead.
 - Guests can browse and use the guide (if the admin allows) but must create an account to share.
 - Letters are private; the admin can read a conversation only after a participant reports it.

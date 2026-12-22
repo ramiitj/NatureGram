@@ -21,7 +21,11 @@ import crypto from 'crypto';
 import express from 'express';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { getFlags, getSettings } from './settings.js';
-import { charge, usageFor, logAi, addGlobalTokens, RESET_WORDS } from './ledger.js';
+import { charge, usageFor, logAi, addGlobalTokens } from './ledger.js';
+import { reserve, settle, take, monthFor, resetWords } from './monthly.js';
+import { limitsFor, budgetFor, words as allowanceWords } from './allowance.js';
+import { ask } from './gemini.js';
+import { estimateRupees } from './aiCost.js';
 import { moderationBody, policyText, findPolicyBreach, safetyRefusal } from './aiGovernance.js';
 import { textFlags } from './moderationText.js';
 import { searchTokensFor } from './searchTokens.js';
@@ -37,7 +41,6 @@ export const MODERATION_FAIL_OPEN = process.env.MODERATION_FAIL_OPEN !== 'false'
 // Privacy problems the explorer can fix (crop or retake) vs safety problems the admin decides
 export const PRIVACY_REASONS = ['faces', 'people', 'plates', 'screen', 'notNature'];
 export const SAFETY_REASONS = ['unsafe', 'words', 'spam'];
-const SAFETY_FINISH = /^(SAFETY|PROHIBITED_CONTENT|BLOCKLIST|SPII|IMAGE_SAFETY)$/;
 
 const MAX_ITEMS = 10;
 /** Pictures looked at per sighting: every main picture, then the extra photos kept with it */
@@ -168,34 +171,6 @@ function fetchImage(url, maxBytes = 4 * 1024 * 1024) {
   });
 }
 
-function callModel({ apiKey, targetHost, publicHost }, model, body) {
-  const payload = Buffer.from(JSON.stringify(body));
-  return new Promise((resolve, reject) => {
-    const req = https.request({
-      hostname: targetHost, port: 443, method: 'POST', timeout: 30_000,
-      path: `/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      headers: { 'content-type': 'application/json', 'content-length': String(payload.length), 'x-goog-api-key': apiKey, origin: `https://${publicHost}`, referer: `https://${publicHost}/` },
-    }, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        try {
-          const json = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-          if (res.statusCode >= 400) return reject(new Error(`model ${res.statusCode}`));
-          // A safety block is an answer, not an error: the image itself tripped the filters
-          const blocked = json.promptFeedback?.blockReason || (SAFETY_FINISH.test(String(json.candidates?.[0]?.finishReason || '')) ? json.candidates[0].finishReason : null);
-          if (blocked) return resolve({ out: null, blocked: String(blocked), tokens: json.usageMetadata?.totalTokenCount || 0 });
-          const text = json.candidates?.[0]?.content?.parts?.find(p => typeof p.text === 'string')?.text;
-          resolve({ out: text ? JSON.parse(text) : null, tokens: json.usageMetadata?.totalTokenCount || 0 });
-        } catch (e) { reject(e); }
-      });
-    });
-    req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', reject);
-    req.end(payload);
-  });
-}
-
 /** The guide's words as the phone shows them: the marks of Markdown gone (mirrors plainText in utils.ts). */
 export function plainWords(s) {
   return String(s ?? '')
@@ -225,59 +200,49 @@ export function picturesOf(items) {
   return Array.from(new Set([...items.map(i => i.thumbSmallUrl || i.thumbnailUrl || i.imageUrl), ...items.flatMap(extraPhotosOf)].filter(Boolean)));
 }
 
-/** Returns { reasons: string[] } or throws when the check could not run. */
-async function moderateImages(deps, uid, items, settings) {
+/**
+ * One look at every picture of a sighting together. Returns { reasons } or throws when the check could
+ * not run. `spend` is the account the rupees belong to; over its monthly stop it throws with code 'spend'.
+ */
+async function moderateImages(deps, user, items, settings, budget) {
   const urls = picturesOf(items).slice(0, MODERATE_PICTURES);
-  const reasons = new Set();
-  await Promise.all(urls.map(async (url) => {
-    const started = Date.now();
-    const img = await fetchImage(url);
-    const { out, tokens, blocked } = await callModel(deps, settings.models.moderate, moderationBody(settings, img.data, img.mimeType));
-    addGlobalTokens(tokens);
-    if (blocked) {
-      reasons.add('unsafe');
-      logAi({ uid, task: 'moderate', model: settings.models.moderate, status: 200, ms: Date.now() - started, totalTokens: tokens || null, blockReason: blocked, flags: { unsafe: true } });
-      return;
-    }
-    if (!out) throw new Error('empty moderation answer');
-    const found = [out.unsafe === true && 'unsafe', out.people && 'people', out.faces && 'faces', out.plates && 'plates', out.screen && 'screen', out.naturalSubject === false && 'notNature'].filter(Boolean);
-    found.forEach(r => reasons.add(r));
-    logAi({ uid, task: 'moderate', model: settings.models.moderate, status: 200, ms: Date.now() - started, totalTokens: tokens || null, flags: Object.fromEntries(found.map(r => [r, true])) });
-  }));
-  return { reasons: [...reasons] };
-}
-
-/** Today's limits from the admin's allowances (an older flags document may lack privateSavesPerDay). */
-export function allowanceLimits(flags) {
-  const a = flags?.allowances || {};
-  return {
-    posts: Math.max(0, Number(a.postsPerDay) || 0),
-    privateSaves: Math.max(1, Number(a.privateSavesPerDay) || 200),
-  };
+  if (!urls.length) return { reasons: [] };
+  const started = Date.now();
+  const images = await Promise.all(urls.map(u => fetchImage(u)));
+  const taken = await reserve(user, { inr: estimateRupees(settings, settings.models.moderate, { images: images.length, detail: 'medium', textTokens: 1200, outTokens: 200 }), budget });
+  if (!taken.ok && taken.reason === 'spend') throw Object.assign(new Error('monthly stop'), { code: 'spend' });
+  let r = null;
+  try {
+    r = await ask(deps, settings, { task: 'moderate', body: moderationBody(settings, images), level: settings.thinking.moderate, detail: 'medium', log: deps.log });
+  } finally {
+    await settle(user, taken, { inr: r?.inr || 0 });
+  }
+  addGlobalTokens(r.usage.total);
+  const found = r.blocked ? ['unsafe'] : [r.out?.unsafe === true && 'unsafe', r.out?.people && 'people', r.out?.faces && 'faces', r.out?.plates && 'plates', r.out?.screen && 'screen', r.out?.naturalSubject === false && 'notNature'].filter(Boolean);
+  logAi({ uid: user.uid, task: 'moderate', model: r.model, status: r.out || r.blocked ? 200 : r.status >= 400 ? r.status : 422, ms: Date.now() - started, pictures: images.length,
+    promptTokens: r.usage.prompt, outputTokens: r.usage.output, thinkingTokens: r.usage.thoughts, totalTokens: r.usage.total || null, inr: r.inr, attempts: r.attempts,
+    finishReason: r.finish, blockReason: r.blocked || null, flags: Object.fromEntries(found.map(x => [x, true])) });
+  // A safety block is an answer, not an error: the pictures themselves tripped the filters
+  if (!r.blocked && !r.out) throw new Error(`no moderation answer (${r.status} ${r.finish || r.error || ''})`);
+  return { reasons: found };
 }
 
 /**
- * Whether today's allowance stops this save, with words that only suggest what would work.
- * Returns null or { code, message }. code 'allowance' (sharing) or 'private-allowance' ("Only me").
+ * Whether an allowance stops this save, with words that only suggest what would work.
+ * month: this month's record; day: today's (private saves). Returns null or { code, message }.
  */
-export function allowanceProblem({ wantsFeed, used, limits }) {
-  const posts = used?.posts || 0;
-  const saves = used?.privateSaves || 0;
-  if (wantsFeed && posts >= limits.posts) {
-    const canKeep = saves < limits.privateSaves;
-    return {
-      code: 'allowance',
-      message: `You've shared today's ${limits.posts} sightings. Sharing opens again ${RESET_WORDS}.${canKeep ? ' You can save this one with "Only me" now and share it from your journal tomorrow.' : ''}`,
-    };
-  }
-  if (!wantsFeed && saves >= limits.privateSaves) {
-    return {
-      code: 'private-allowance',
-      message: `You've saved ${limits.privateSaves} sightings today, the most NatureGram keeps in one day. Saving opens again ${RESET_WORDS}. Keep this one as a draft until then.`,
-    };
-  }
+export function allowanceProblem({ wantsFeed, month, day, limits, now = Date.now() }) {
+  const saves = day?.privateSaves || 0;
+  const canKeep = saves < limits.privateSaves;
+  if (wantsFeed && (month?.shares || 0) >= limits.shares) return { code: 'allowance', message: allowanceWords.share(limits, now, canKeep) };
+  if (!wantsFeed && !canKeep) return { code: 'private-allowance', message: allowanceWords.privateSaves(limits) };
   return null;
 }
+
+/** A private save's pictures are looked at only when it is shared. */
+export const needsFirstCheck = (post) => !!post && post.moderation?.status === 'clear' && post.moderation?.imageChecked === false && post.moderation?.notNeeded === true;
+
+const laterWords = (limits) => `You've shared ${limits.shares} sighting${limits.shares === 1 ? '' : 's'} this month. This one stays safe in your journal, and you can share it from ${resetWords()}.`;
 
 export function mountPublish(app, deps) {
   const { verifyIdToken, bearer, gate, clientIp, log } = deps;
@@ -303,15 +268,15 @@ export function mountPublish(app, deps) {
     const profile = await graduateIfDue(db, user.uid, (await db.doc(`users/${user.uid}`).get().catch(() => null))?.data() || {});
     const teen = teenPolicy(profile);
 
-    // Shared with everyone (counts against postsPerDay) or kept to "Only me" (its own generous cap)
+    // Shared with everyone (counts against the month's shares) or kept to "Only me" (its own generous cap)
     const wantsFeed = body.feed === true && (!teen.teen || teen.approved);
-    const allowances = allowanceLimits(flags);
-    const limit = allowances.posts;
+    const limits = limitsFor(user, flags);
+    const budget = budgetFor(settings, limits);
 
     // Allowance first (read only), so nobody waits through checks they can't use
-    const used = await usageFor(user.uid);
-    if (used === null) return say(503, 'unavailable', 'Publishing is unavailable for a moment. Please try again.');
-    const over = allowanceProblem({ wantsFeed, used, limits: allowances });
+    const [month, day] = await Promise.all([monthFor(user), usageFor(user.uid)]);
+    if (month === null || day === null) return say(503, 'unavailable', 'Publishing is unavailable for a moment. Please try again.');
+    const over = allowanceProblem({ wantsFeed, month, day, limits });
     if (over) return say(429, over.code, over.message);
 
     let items;
@@ -378,16 +343,18 @@ export function mountPublish(app, deps) {
     // Words: abuse and spam heuristics (no AI). A hit keeps the sighting out of the feed until reviewed.
     const safety = new Set(textFlags([caption, title, description, behavior, ...tags, ...items.flatMap(i => [i.behavior, i.aiInsight, ...i.labels])], { extraWords: settings.moderationWords || [] }));
 
-    // Image check (once per sighting; re-run only if the picture is edited later)
+    // Image check, once per shared sighting (re-run only if a picture is edited later). A private save is
+    // seen by nobody else, so its pictures are checked if and when it is shared.
     let reasons = [];
     let unchecked = false;
     if (items.some(i => i.aiFlags?.isNatureSubject === false)) reasons.push('notNature');
     if (items.some(i => i.aiFlags?.peopleVisible)) reasons.push('people');
-    try {
-      const m = await moderateImages(deps, user.uid, items, settings);
+    if (wantsFeed) try {
+      const m = await moderateImages({ ...deps, log }, user, items, settings, budget);
       for (const r of m.reasons) (SAFETY_REASONS.includes(r) ? safety.add(r) : reasons.push(r));
       reasons = Array.from(new Set(reasons));
     } catch (e) {
+      if (e.code === 'spend') return say(429, 'allowance', allowanceWords.share({ shares: month.shares || 0 }, Date.now(), true).replace(/^You've shared [^.]*\./, "You've reached this month's sharing."));
       unchecked = true;
       log('warn', 'publish check unavailable', { uid: user.uid, failOpen: MODERATION_FAIL_OPEN, error: String(e.message).slice(0, 120) });
     }
@@ -400,12 +367,11 @@ export function mountPublish(app, deps) {
     }
 
     // Charge the allowance (atomic, same limit for everyone)
-    const counter = wantsFeed ? 'posts' : 'privateSaves';
-    const counterLimit = wantsFeed ? limit : allowances.privateSaves;
-    const charged = await charge(user.uid, counter, 1, counterLimit);
+    const giveBack = () => (wantsFeed ? take(user, 'shares', -1, limits.shares) : charge(user.uid, 'privateSaves', -1, limits.privateSaves)).catch(() => {});
+    const charged = wantsFeed ? await take(user, 'shares', 1, limits.shares) : await charge(user.uid, 'privateSaves', 1, limits.privateSaves);
     if (charged.unavailable) return say(503, 'unavailable', 'Publishing is unavailable for a moment. Please try again.');
     if (!charged.ok) {
-      const p = allowanceProblem({ wantsFeed, used: { ...used, [counter]: counterLimit }, limits: allowances });
+      const p = allowanceProblem({ wantsFeed, month: wantsFeed ? { shares: limits.shares } : month, day: wantsFeed ? day : { privateSaves: limits.privateSaves }, limits });
       return say(429, p.code, p.message);
     }
 
@@ -463,10 +429,10 @@ export function mountPublish(app, deps) {
       rotation: primary.rotation, timeToRecordMs: primary.timeToRecordMs, sessionRetakes: primary.sessionRetakes,
       humanDelta: items.some(i => i.humanDelta),
       moderation: pending
-        ? { status: 'pending', reasons: [...safetyReasons, ...reasons], requestedFeed: wantsFeed, imageChecked: !unchecked, at: FieldValue.serverTimestamp() }
+        ? { status: 'pending', reasons: [...safetyReasons, ...reasons], requestedFeed: wantsFeed, imageChecked: wantsFeed && !unchecked, at: FieldValue.serverTimestamp() }
         : held
-          ? { status: 'held', reasons: unchecked && !reasons.length ? ['unchecked'] : reasons, requestedFeed: wantsFeed, imageChecked: !unchecked, at: FieldValue.serverTimestamp() }
-          : { status: 'clear', ...(unchecked ? { unchecked: true } : {}), imageChecked: !unchecked, at: FieldValue.serverTimestamp() },
+          ? { status: 'held', reasons: unchecked && !reasons.length ? ['unchecked'] : reasons, requestedFeed: wantsFeed, imageChecked: wantsFeed && !unchecked, at: FieldValue.serverTimestamp() }
+          : { status: 'clear', ...(unchecked ? { unchecked: true } : {}), ...(wantsFeed ? {} : { notNeeded: true }), imageChecked: wantsFeed && !unchecked, at: FieldValue.serverTimestamp() },
     };
     post.searchTokens = searchTokensFor({ ...post, title });
     const mediaPaths = mediaPathsOf(post);
@@ -495,11 +461,11 @@ export function mountPublish(app, deps) {
     } catch (e) {
       if (key && Number(e?.code) === 6) {
         // The first try got there while this one was being checked
-        await charge(user.uid, counter, -1, counterLimit).catch(() => {});
+        await giveBack();
         return res.json({ ok: true, id: ref.id, repeated: true, held, isPublic: post.isPublic });
       }
       log('error', 'publish write failed', { uid: user.uid, error: String(e.message).slice(0, 160) });
-      await charge(user.uid, counter, -1, counterLimit).catch(() => {});
+      await giveBack();
       return say(503, 'unavailable', 'Publishing is unavailable for a moment. Please try again.');
     }
 
@@ -513,9 +479,9 @@ export function mountPublish(app, deps) {
       url: primary.imageUrl || undefined, videoUrl: primary.videoUrl || undefined, audioUrl: primary.audioUrl || undefined,
       message: teen.teen && !teen.approved ? 'Saved to your journal. Sharing opens once a grown-up says yes.' : held ? 'Saved to your journal. It will appear in the feed once it has been reviewed.' : undefined,
       note: sensitive ? g.sensitive : undefined,
-      // Shares left today (unchanged by an "Only me" save), and private saves left
-      left: Math.max(0, limit - (wantsFeed ? charged.used : (used.posts || 0))),
-      privateLeft: Math.max(0, allowances.privateSaves - (wantsFeed ? (used.privateSaves || 0) : charged.used)),
+      // Shares left this month (unchanged by an "Only me" save), and private saves left today
+      left: Math.max(0, limits.shares - (wantsFeed ? charged.used : (month.shares || 0))),
+      privateLeft: Math.max(0, limits.privateSaves - (wantsFeed ? (day.privateSaves || 0) : charged.used)),
     });
   });
 
@@ -575,6 +541,7 @@ export function mountPublish(app, deps) {
     if (!post || post.userId !== user.uid) return res.status(404).json({ ok: false, message: 'Not found' });
     const makePublic = req.body?.isPublic === true;
     let recheck = null;
+    let lookLater = false;
     // An edited first picture: the sighting's own full-size copy follows it (the phone may only change the item's)
     const first = Array.isArray(post.items) && post.items[0]?.mediaType === 'image' ? post.items[0] : null;
     const fullSize = post.moderation?.status === 'edited' && first?.originalImageUrl && first.originalImageUrl !== post.originalImageUrl && ownMedia(first.originalImageUrl, user.uid, ['snapshots'])
@@ -590,13 +557,21 @@ export function mountPublish(app, deps) {
         return res.status(400).json({ ok: false, message: 'This sighting has media from outside NatureGram, so it can only stay in your journal.' });
       }
     }
-    if (makePublic && (post.moderation?.status === 'edited' || !post.moderation)) {
-      // The picture changed after publishing: check it again before it rejoins the feed
-      const settings = await getSettings();
+    const [flags, settings] = makePublic ? await Promise.all([getFlags(), getSettings()]) : [null, null];
+    const limits = makePublic ? limitsFor(user, flags) : null;
+    const firstShare = makePublic && post.isPublic !== true && post.privateSave === true;
+    if (firstShare) {
+      // Before any check is paid for: is there a share left this month?
+      const month = await monthFor(user);
+      if (!month) return res.status(503).json({ ok: false, message: 'Unavailable for a moment. Please try again.' });
+      if (month.shares >= limits.shares) return res.status(429).json({ ok: false, code: 'allowance', message: laterWords(limits) });
+    }
+    if (makePublic && (post.moderation?.status === 'edited' || !post.moderation || needsFirstCheck(post))) {
+      // The picture changed after publishing, or was private until now: check it before it joins the feed
       try {
         // Every picture as it is now: the edited one may have an older small copy beside it
         const now = [post, ...(Array.isArray(post.items) ? post.items : [])];
-        const { reasons } = await moderateImages(deps, user.uid, [...now, ...now.flatMap(i => [{ imageUrl: i.imageUrl }, { imageUrl: i.thumbnailUrl }])], settings);
+        const { reasons } = await moderateImages({ ...deps, log }, user, needsFirstCheck(post) ? now : [...now, ...now.flatMap(i => [{ imageUrl: i.imageUrl }, { imageUrl: i.thumbnailUrl }])], settings, budgetFor(settings, limits));
         const unsafe = reasons.filter(r => SAFETY_REASONS.includes(r));
         if (unsafe.length) {
           // Not something the explorer can crop away: the admin decides
@@ -613,22 +588,25 @@ export function mountPublish(app, deps) {
           const first = PRIVACY_REASONS.find(r => reasons.includes(r));
           return res.status(422).json({ ok: false, code: first, message: settings.guidance[first], reasons });
         }
-        recheck = { status: 'clear', at: FieldValue.serverTimestamp() };
-      } catch {
-        return res.status(503).json({ ok: false, message: 'Could not check the new picture just now. Please try again.' });
+        recheck = { status: 'clear', imageChecked: true, at: FieldValue.serverTimestamp() };
+      } catch (e) {
+        if (e.code === 'spend') return res.status(429).json({ ok: false, code: 'allowance', message: `You've reached this month's sharing. It stays safe in your journal, and you can share it from ${resetWords()}.` });
+        log('warn', 'share check unavailable', { uid: user.uid, error: String(e.message).slice(0, 120) });
+        // The same rule as a new share: when the check can't run, share now and look afterwards
+        if (needsFirstCheck(post) && MODERATION_FAIL_OPEN) { recheck = { status: 'clear', unchecked: true, imageChecked: false, at: FieldValue.serverTimestamp() }; lookLater = true; }
+        else return res.status(503).json({ ok: false, message: 'Could not check the new picture just now. Please try again.' });
       }
     }
     if (makePublic && !recheck && post.moderation?.status !== 'clear') {
       return res.status(409).json({ ok: false, message: 'This sighting is waiting for review before it can join the feed.' });
     }
     if (makePublic && post.reportStatus === 'hidden') return res.status(409).json({ ok: false, message: 'This sighting was removed from the feed.' });
-    // An "Only me" save uses today's sharing allowance when it is shared (once)
+    // An "Only me" save uses one of the month's shares when it is shared (once)
     let chargedShare = null;
-    if (makePublic && post.isPublic !== true && post.privateSave === true) {
-      const limits = allowanceLimits(await getFlags());
-      chargedShare = await charge(user.uid, 'posts', 1, limits.posts);
+    if (firstShare) {
+      chargedShare = await take(user, 'shares', 1, limits.shares);
       if (chargedShare.unavailable) return res.status(503).json({ ok: false, message: 'Unavailable for a moment. Please try again.' });
-      if (!chargedShare.ok) return res.status(429).json({ ok: false, code: 'allowance', message: `You've shared today's ${limits.posts} sightings. Sharing opens again ${RESET_WORDS}. This one stays safe in your journal until then.` });
+      if (!chargedShare.ok) return res.status(429).json({ ok: false, code: 'allowance', message: laterWords(limits) });
     }
     const batch = db.batch();
     // A teen's sighting joins the feed without its place
@@ -636,10 +614,16 @@ export function mountPublish(app, deps) {
     batch.update(ref, { ...(recheck ? { isPublic: true, moderation: recheck } : { isPublic: makePublic }), ...fullSize, ...hidePlace, ...(chargedShare ? { privateSave: false } : {}) });
     if (makePublic) batch.set(db.doc(`feed_thumbnails/${id}`), thumbnailOf(id, { ...post, ...hidePlace, isPublic: true }));
     else batch.delete(db.doc(`feed_thumbnails/${id}`));
+    if (lookLater) {
+      batch.set(db.doc(`review_queue/${id}`), {
+        kind: 'unchecked', postId: id, userId: user.uid, reasons: ['unchecked'], requestedFeed: true, published: true, requestedByExplorer: false, note: null,
+        thumb: post.thumbSmallUrl || post.thumbnailUrl || post.imageUrl || null, createdAt: FieldValue.serverTimestamp(), status: 'open',
+      });
+    }
     try {
       await batch.commit();
     } catch (e) {
-      if (chargedShare?.ok) await charge(user.uid, 'posts', -1, chargedShare.limit).catch(() => {});
+      if (chargedShare?.ok) await take(user, 'shares', -1, limits.shares).catch(() => {});
       throw e;
     }
     if ((post.isPublic === true) !== makePublic) {

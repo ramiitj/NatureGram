@@ -505,6 +505,10 @@ service cloud.firestore {
     // suspensions; review queue; audit log. Clients can neither read nor write them.
     match /admin_private/{document=**} { allow read, write: if false; }
     match /ai_usage/{id} { allow read, write: if false; }
+    match /ai_month/{id} { allow read, write: if false; }
+    match /ai_carry/{id} { allow read, write: if false; }
+    match /ai_net/{id} { allow read, write: if false; }
+    match /species_facts/{id} { allow read, write: if false; }
     match /usage_global/{id} { allow read, write: if false; }
     match /ai_log/{id} { allow read, write: if false; }
     match /ai_results/{id} { allow read, write: if false; }
