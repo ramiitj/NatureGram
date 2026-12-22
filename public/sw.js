@@ -99,7 +99,10 @@ self.addEventListener('notificationclick', (event) => {
   event.waitUntil((async () => {
     const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const c of all) {
-      if (new URL(c.url).origin === self.location.origin) { await c.focus(); c.navigate(url).catch(() => {}); return; }
+      if (new URL(c.url).origin === self.location.origin) {
+        // A tab this worker doesn't control can't be sent to a page: open the news in a new one instead
+        try { await c.focus(); await c.navigate(url); return; } catch { break; }
+      }
     }
     await self.clients.openWindow(url);
   })());

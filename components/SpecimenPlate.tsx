@@ -36,7 +36,7 @@ const SoundMotif: React.FC<{ seed: string }> = ({ seed }) => {
 };
 
 export const plateFoot = (d: PlateData) =>
-  [d.firstMs ? fieldDate(d.firstMs) : '', d.place, d.season].filter(Boolean).join(' · ');
+  [d.firstMs ? fieldDate(d.firstMs) : '', /^(uploaded|captured)?\s*field station$/i.test((d.place || '').trim()) ? '' : d.place, d.season].filter(Boolean).join(' · ');
 
 export const SpecimenPlate: React.FC<{
   data: PlateData;
@@ -56,7 +56,7 @@ export const SpecimenPlate: React.FC<{
       className={`relative text-left w-full rounded-md ${pad} ${ghost ? 'bg-transparent border border-dashed border-stone-300' : 'bg-[#fbf7ef] border border-[#e8dfcd]'} ${onClick ? 'transition-colors hover:border-[#d8ccb6]' : ''} ${className}`}
     >
       <div className="h-full flex flex-col">
-        <div className="flex items-center justify-between px-1 pb-1.5 font-display italic text-xs text-stone-500">
+        <div className="flex items-center justify-between px-1 pb-1.5 font-display italic text-xs text-stone-600">
           <span>{data.no ? `No. ${data.no}` : ' '}</span>
           {data.group && <Glyph name={GROUP_GLYPH[data.group]} size={14} className="text-stone-400" />}
         </div>
@@ -70,7 +70,7 @@ export const SpecimenPlate: React.FC<{
         <div className="px-1 pt-2 flex-1 flex flex-col">
           <p className={`font-display italic leading-snug ${nameCls} ${ghost ? 'text-stone-400' : 'text-stone-900'} line-clamp-2`}>{data.name}</p>
           {data.scientific && size !== 'sm' && <p className="font-display italic text-xs text-stone-500 truncate">{data.scientific}</p>}
-          {!ghost && plateFoot(data) && <p className="mt-auto pt-1.5 text-[11px] leading-snug text-stone-500">{plateFoot(data)}</p>}
+          {!ghost && plateFoot(data) && <p className="mt-auto pt-1.5 text-[11px] leading-snug text-stone-600">{plateFoot(data)}</p>}
         </div>
       </div>
       {stamp && <div className="absolute -top-2 -right-2 rotate-[8deg]">{stamp}</div>}

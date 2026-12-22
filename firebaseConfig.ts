@@ -34,3 +34,5 @@ try { localStorage.removeItem("firestore_db_override"); } catch { /* storage una
 export const auth: Auth = getAuth(app);
 export { db, app };
 export const storage: FirebaseStorage = getStorage(app);
+// Give up on a dead line after two minutes instead of ten; services/uploads.ts notices a stall sooner
+storage.maxUploadRetryTime = 120_000;

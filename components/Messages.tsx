@@ -199,7 +199,6 @@ const Thread: React.FC<{
   const [reporting, setReporting] = useState(false);
   const [reported, setReported] = useState(false);
   const [common, setCommon] = useState<{ species: string[]; region: string | null } | null>(null);
-  const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const other = (convo?.participants || cid.split('_')).find(p => p !== me) || '';
   const info = convo?.participantInfo?.[other];
@@ -208,7 +207,19 @@ const Thread: React.FC<{
 
   useEffect(() => FirebaseService.subscribeToMessages(cid, setMsgs), [cid]);
   useEffect(() => { FirebaseService.markConversationRead(cid); }, [cid, msgs?.length]);
-  useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [msgs?.length]);
+  // Open on the newest letter. What sits above it (what you share, photos) arrives a little later and
+  // would push it down, so stay at the end until the reader scrolls up
+  const listRef = useRef<HTMLElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
+  const atEnd = useRef(true);
+  const toEnd = () => { const el = listRef.current; if (el) el.scrollTop = el.scrollHeight; };
+  useEffect(() => { atEnd.current = true; toEnd(); }, [msgs?.length]);
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined' || !innerRef.current || !listRef.current) return;
+    const ro = new ResizeObserver(() => { if (atEnd.current) toEnd(); });
+    ro.observe(innerRef.current); ro.observe(listRef.current);
+    return () => ro.disconnect();
+  }, []);
   // Only a new letter from them is announced, not the whole thread
   const [announce, setAnnounce] = useState('');
   const seenCount = useRef<number | null>(null);
@@ -260,12 +271,12 @@ const Thread: React.FC<{
   };
 
   const opening = (
-    <section aria-label="What you have in common" className="text-center pt-6 pb-10 px-2">
+    <section aria-label="What you have in common" className="flex flex-col items-center text-center pt-6 pb-10 px-2">
       <Avatar name={info?.username} url={info?.avatarUrl} size={64} />
       <p className="ng-subtitle italic mt-4">Letters with {theirName}</p>
       <p className="ng-small text-stone-500 mt-1">Private between the two of you.</p>
       {common && (common.species.length > 0 || common.region) && (
-        <div className="mt-6 mx-auto max-w-sm text-left py-4 border-y border-stone-200/80">
+        <div className="mt-6 w-full max-w-sm text-left py-4 border-y border-stone-200/80">
           <p className="ng-kicker">Common ground</p>
           {common.species.length > 0 && (
             <p className="text-[15px] text-stone-800 mt-2 leading-[1.6]">
@@ -306,8 +317,8 @@ const Thread: React.FC<{
       )}
       {reported && <p role="status" className="px-6 md:px-10 py-3 ng-small border-b border-stone-200/80">Thanks. We'll look into it. You can also block them from their field page.</p>}
       <p className="sr-only" role="status" aria-live="polite">{announce}</p>
-      <section className="flex-1 overflow-y-auto overscroll-contain px-6 py-6" aria-label={`Letters with ${theirName}`}>
-        <div className="max-w-xl mx-auto">
+      <section ref={listRef} tabIndex={0} onScroll={e => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }} className="flex-1 overflow-y-auto overscroll-contain px-6 py-6" aria-label={`Letters with ${theirName}`}>
+        <div ref={innerRef} className="max-w-xl mx-auto">
           {opening}
           {msgs === null ? <p className="text-center font-display italic text-stone-500 py-6">Opening the letters…</p> : (
             <ol className="space-y-6" role="list">
@@ -331,7 +342,6 @@ const Thread: React.FC<{
               })}
             </ol>
           )}
-          <div ref={endRef} />
         </div>
       </section>
       {error && <p role="alert" className="px-6 pb-2 text-sm text-red-800">{error}</p>}

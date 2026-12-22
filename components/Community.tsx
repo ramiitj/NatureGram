@@ -1,6 +1,6 @@
 
 import { openExternal, timeAgo, likeTotal, looksLikeSpam, plainText } from '../utils';
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import PlayableVideo, { PlayableAudio, resolvePoster, resolvePlayableVideo } from './PlayableVideo';
 import { FirebaseService, peekFirstTiles, releaseFirstTiles } from '../services/firebaseService';
 import { getNaturalistExtra, getThemePeriod } from '../constants/naturalistExtras';
@@ -18,6 +18,9 @@ import KindChips from './KindChips';
 import MediaEditor from './MediaEditor';
 import SkeletonPost, { PressingLoader } from './SkeletonPost';
 import Glyph from './Glyph';
+import { slidesOf } from '../services/slides';
+import EditWordsSheet from './EditWordsSheet';
+import { generateThumbnail } from '../utils';
 import { wasOverlayPop, useBackToClose, overlayOpen } from '../services/overlayStack';
 import { apiUrl } from '../services/apiOrigin';
 import { watchTeen } from '../services/guardian';
@@ -869,7 +872,12 @@ const Community: React.FC<CommunityProps> = ({
     track('feed_end_reached', { feed: feedMode, count: posts.length, filtered: anyFilterOn });
   }, [hasMore, isLoading, isJournalOnly, posts.length, feedMode, searchTag, anyFilterOn]);
 
-  const [activeItemIndex, setActiveItemIndex] = useState(0);
+  /** The picture on show: each capture, then the extra photos kept with it (services/slides.ts) */
+  const [activeSlide, setActiveSlide] = useState(0);
+  const slides = useMemo(() => slidesOf(activePost, currentUserMode.userId), [activePost, currentUserMode.userId]);
+  const activeItemIndex = slides[activeSlide]?.index ?? 0;
+  /** A link to a sighting that can't be opened: gone (or private), or the connection failed */
+  const [missing, setMissing] = useState<null | 'gone' | 'offline'>(null);
   const activePostIndex = activePost ? displayPosts.findIndex(p => p.id === activePost.id) : -1;
   const contentContainerRef = useRef<HTMLDivElement>(null);
   const mainScrollRef = useRef<HTMLDivElement>(null);
@@ -899,16 +907,16 @@ const Community: React.FC<CommunityProps> = ({
     const diffY = e.changedTouches[0].clientY - swipeTouchStartY.current;
 
     if (Math.abs(diffX) > 80 && Math.abs(diffX) > Math.abs(diffY) * 2.5 && Date.now() - swipeTouchStartT.current < 700) {
-      const hasMultipleItems = activePost && activePost.items && activePost.items.length > 1;
+      const hasMultipleItems = slides.length > 1;
       if (diffX < 0) {
         // Swiped Left - try to go to next item or next post
-        if (hasMultipleItems && activeItemIndex < activePost!.items!.length - 1) {
+        if (hasMultipleItems && activeSlide < slides.length - 1) {
           return;
         }
         navigateSequential('next');
       } else {
         // Swiped Right - try to go to prev item or prev post
-        if (hasMultipleItems && activeItemIndex > 0) {
+        if (hasMultipleItems && activeSlide > 0) {
           return;
         }
         navigateSequential('prev');
@@ -923,8 +931,8 @@ const Community: React.FC<CommunityProps> = ({
       const width = container.clientWidth;
       if (width > 0) {
           const index = Math.round(scrollLeft / width);
-          if (index !== activeItemIndex && index >= 0 && index < (activePost?.items?.length || 0)) {
-              setActiveItemIndex(index);
+          if (index !== activeSlide && index >= 0 && index < slides.length) {
+              setActiveSlide(index);
           }
       }
   };
@@ -937,7 +945,7 @@ const Community: React.FC<CommunityProps> = ({
               left: index * width,
               behavior: 'smooth'
           });
-          setActiveItemIndex(index);
+          setActiveSlide(index);
           setTimeout(() => {
               isScrollingRef.current = false;
           }, 400);
@@ -1002,7 +1010,7 @@ const Community: React.FC<CommunityProps> = ({
 
   const [isEditing, setIsEditing] = useState(false);
   // The owner of an unnamed sighting names it in place
-  const [naming, setNaming] = useState<string | null>(null);
+  const [editingWords, setEditingWords] = useState(false);
   const [localFlipH, setLocalFlipH] = useState(false);
   const [localFlipV, setLocalFlipV] = useState(false);
   const [fetchedPostId, setFetchedPostId] = useState<string | null>(null);
@@ -1232,19 +1240,22 @@ const Community: React.FC<CommunityProps> = ({
         const post = posts.find(p => p.id === selectedPostId);
         if (post) {
             setActivePost(post);
-            setActiveItemIndex(0);
+            setActiveSlide(0);
             onPostOpen?.(post.id);
         } else if (!isLoading && fetchedPostId !== selectedPostId) {
             setFetchedPostId(selectedPostId);
             FirebaseService.getPost(selectedPostId).then(fetchedPost => {
                 if (fetchedPost) {
                     setActivePost(fetchedPost);
-                    setActiveItemIndex(0);
+                    setActiveSlide(0);
                     onPostOpen?.(fetchedPost.id);
-                }
+                } else setMissing('gone');
+            }).catch((e: any) => {
+                // The database refuses a private or removed sighting to everyone else: the same words for both
+                setMissing(e?.code === 'unavailable' || navigator.onLine === false ? 'offline' : 'gone');
             });
         }
-    }
+    } else setMissing(null);
   }, [selectedPostId, posts, isLoading, fetchedPostId]);
 
   useEffect(() => {
@@ -1381,7 +1392,7 @@ const Community: React.FC<CommunityProps> = ({
     hapticFeedback(10);
     track('post_open', { media: post.mediaType, feed: feedMode });
     setActivePost(post);
-    setActiveItemIndex(0);
+    setActiveSlide(0);
     onPostOpen?.(post.id);
     try {
       const fullPost = await FirebaseService.getFullPost(post.id);
@@ -1639,7 +1650,7 @@ const Community: React.FC<CommunityProps> = ({
     let nextIndex = direction === 'next' ? currentIndex + 1 : currentIndex - 1;
     if (nextIndex >= 0 && nextIndex < displayPosts.length) {
         setActivePost(displayPosts[nextIndex]);
-        setActiveItemIndex(0);
+        setActiveSlide(0);
         if (contentContainerRef.current) contentContainerRef.current.scrollTop = 0;
         if (mainScrollRef.current) mainScrollRef.current.scrollTop = 0;
     }
@@ -1671,13 +1682,25 @@ const Community: React.FC<CommunityProps> = ({
         if (result.blob) {
             newUrl = await FirebaseService.uploadMedia(result.blob, currentUserMode.userId, currentItem.mediaType as any);
         }
+        // An edited photo replaces every copy of it (large, feed tile and small), so nothing cropped away stays visible
+        let copies: { originalImageUrl?: string; imageUrl?: string; thumbnailUrl?: string; thumbSmallUrl?: string } = {};
+        if (newUrl && result.blob && currentItem.mediaType === 'image') {
+            const uid = currentUserMode.userId;
+            const [big, small] = await Promise.all([generateThumbnail(result.blob, 800), generateThumbnail(result.blob, 400)]);
+            const [thumbnailUrl, thumbSmallUrl] = await Promise.all([FirebaseService.uploadMedia(big, uid, 'image'), FirebaseService.uploadMedia(small, uid, 'image')]);
+            copies = { originalImageUrl: newUrl, imageUrl: thumbnailUrl, thumbnailUrl, thumbSmallUrl };
+        }
 
         if (hasMultipleItems) {
-            const newItems = [...activePost.items!];
+            const newItems = activePost.items!.map(i => ({ ...i }));
             if (newUrl) {
                 if (currentItem.mediaType === 'video') newItems[activeItemIndex].videoUrl = newUrl;
                 else if (currentItem.mediaType === 'audio') newItems[activeItemIndex].audioUrl = newUrl;
-                else newItems[activeItemIndex].imageUrl = newUrl;
+                else {
+                    const it = newItems[activeItemIndex];
+                    Object.assign(it, copies);
+                    if (it.associatedImageUrls?.length) it.associatedImageUrls = [newUrl, ...it.associatedImageUrls.slice(1)];
+                }
             }
             if (result.rotation !== undefined) {
                 newItems[activeItemIndex].rotation = result.rotation;
@@ -1689,7 +1712,7 @@ const Community: React.FC<CommunityProps> = ({
                 if (newUrl) {
                     if (currentItem.mediaType === 'video') updates.videoUrl = newUrl;
                     else if (currentItem.mediaType === 'audio') updates.audioUrl = newUrl;
-                    else updates.imageUrl = newUrl;
+                    else Object.assign(updates, { imageUrl: copies.imageUrl, thumbnailUrl: copies.thumbnailUrl, thumbSmallUrl: copies.thumbSmallUrl });
                 }
                 if (result.rotation !== undefined) {
                     updates.rotation = result.rotation;
@@ -1699,7 +1722,7 @@ const Community: React.FC<CommunityProps> = ({
             if (newUrl) {
                 if (activePost.mediaType === 'video') updates.videoUrl = newUrl;
                 else if (activePost.mediaType === 'audio') updates.audioUrl = newUrl;
-                else updates.imageUrl = newUrl;
+                else Object.assign(updates, { imageUrl: copies.imageUrl, thumbnailUrl: copies.thumbnailUrl, thumbSmallUrl: copies.thumbSmallUrl });
             }
             if (result.rotation !== undefined) {
                 updates.rotation = result.rotation;
@@ -2175,7 +2198,7 @@ const Community: React.FC<CommunityProps> = ({
                     <div className="flex items-center gap-1 relative">
                         {/* Phones: the previous and next sighting are a tap away here too, not only a swipe */}
                         {activePostIndex !== -1 && displayPosts.length > 1 && (
-                            <div className="flex items-center md:hidden" role="group" aria-label="Move between sightings">
+                            <div className={`flex items-center ${slides.length > 1 ? '' : 'md:hidden'}`} role="group" aria-label="Move between sightings">
                                 <button onClick={() => navigateSequential('prev')} disabled={activePostIndex <= 0} aria-label="Previous sighting" className="ng-icon-button"><Glyph name="chevronLeft" size={22} /></button>
                                 <button onClick={() => navigateSequential('next')} disabled={activePostIndex >= displayPosts.length - 1} aria-label="Next sighting" className="ng-icon-button"><Glyph name="chevronRight" size={22} /></button>
                             </div>
@@ -2188,7 +2211,8 @@ const Community: React.FC<CommunityProps> = ({
                             <div role="menu" aria-label="More options" className="absolute right-0 top-12 w-64 ng-menu z-[200] animate-fade-in motion-reduce:animate-none">
                                 {activePost.userId === currentUserMode.userId ? (
                                     <>
-                                        {(((activePost.items && activePost.items[activeItemIndex]) || activePost).mediaType !== 'audio') && (
+                                        <button role="menuitem" onClick={() => { setPostMenuOpen(false); setEditingWords(true); }} className="ng-menu-item"><Glyph name="feather" size={20} className="text-stone-500" />Edit name and note</button>
+                                        {!slides[activeSlide]?.photo && (((activePost.items && activePost.items[activeItemIndex]) || activePost).mediaType !== 'audio') && (
                                             <button role="menuitem" onClick={() => { setPostMenuOpen(false); setIsEditing(true); }} className="ng-menu-item"><Glyph name="edit" size={20} className="text-stone-500" />{((activePost.items && activePost.items[activeItemIndex]) || activePost).mediaType === 'video' ? 'Rotate video' : 'Edit photo'}</button>
                                         )}
                                         <button role="menuitem" onClick={async () => { setPostMenuOpen(false); const next = !activePost.isPublic; try { await FirebaseService.updatePost(activePost.id, { isPublic: next } as any); setActivePost(p => p ? { ...p, isPublic: next } : p); showToast(next ? 'Now shared with everyone' : 'Now only you can see it'); } catch (err: any) { showToast(err?.message || 'Could not change visibility.'); } }} className="ng-menu-item"><Glyph name={activePost.isPublic ? 'lock' : 'globe'} size={20} className="text-stone-500" />{activePost.isPublic ? 'Make it only me' : 'Share with everyone'}</button>
@@ -2214,7 +2238,7 @@ const Community: React.FC<CommunityProps> = ({
                 >
                     {(() => {
                         const currentItem = activePost.items && activePost.items.length > 0 ? activePost.items[activeItemIndex] : activePost;
-                        const hasMultipleItems = activePost.items && activePost.items.length > 1;
+                        const hasMultipleItems = slides.length > 1;
 
                         return (
                             <>
@@ -2225,8 +2249,9 @@ const Community: React.FC<CommunityProps> = ({
                                     onContextMenu={(e) => { if (activePost.userId !== currentUserMode.userId) e.preventDefault(); }}
                                 >
                                     {wonderBurst && <WonderBurst key={wonderBurst.key} x={wonderBurst.x} y={wonderBurst.y} />}
-                                    {/* Previous and next sighting, at the edges of the picture (desktop; phones swipe) */}
-                                    {activePostIndex > 0 && (
+                                    {/* Previous and next sighting, at the edges of the picture (desktop; phones swipe). With several
+                                        pictures the edges move between those, and the sightings' arrows are in the header */}
+                                    {slides.length <= 1 && activePostIndex > 0 && (
                                         <button
                                             onClick={(e) => { e.stopPropagation(); navigateSequential('prev'); }}
                                             className="absolute left-4 top-1/2 -translate-y-1/2 w-12 h-12 rounded-full bg-day-bg/90 hover:bg-day-bg text-stone-800 items-center justify-center shadow-[0_4px_16px_-8px_rgba(28,25,23,0.4)] z-[180] transition-colors hidden md:flex"
@@ -2235,7 +2260,7 @@ const Community: React.FC<CommunityProps> = ({
                                             <Glyph name="chevronLeft" size={24} />
                                         </button>
                                     )}
-                                    {activePostIndex !== -1 && activePostIndex < displayPosts.length - 1 && (
+                                    {slides.length <= 1 && activePostIndex !== -1 && activePostIndex < displayPosts.length - 1 && (
                                         <button
                                             onClick={(e) => { e.stopPropagation(); navigateSequential('next'); }}
                                             className="absolute right-4 top-1/2 -translate-y-1/2 w-12 h-12 rounded-full bg-day-bg/90 hover:bg-day-bg text-stone-800 items-center justify-center shadow-[0_4px_16px_-8px_rgba(28,25,23,0.4)] z-[180] transition-colors hidden md:flex"
@@ -2249,11 +2274,16 @@ const Community: React.FC<CommunityProps> = ({
                                             <div
                                                 ref={mediaScrollRef}
                                                 onScroll={handleMediaScroll}
+                                                tabIndex={0}
+                                                role="group"
+                                                aria-label={`Pictures in this sighting, ${slides.length}`}
                                                 className="flex flex-row overflow-x-auto snap-x snap-mandatory scroll-smooth no-scrollbar w-full h-[60dvh] md:h-[65dvh] relative"
                                             >
-                                                {activePost.items!.map((item, index) => (
+                                                {slides.map(({ item, photo }, index) => (
                                                     <div key={index} className="w-full h-full shrink-0 snap-center flex items-center justify-center relative p-4 bg-transparent select-none">
-                                                        {item.mediaType === 'video' ? (
+                                                        {photo ? (
+                                                            <img src={photo} loading="lazy" alt={item.labels?.[0] ? `${namesOf(item).common}, another photo` : 'Another photo of this sighting'} className="w-full h-full md:w-auto md:h-auto md:max-w-full md:max-h-full object-contain rounded-none md:rounded-md" />
+                                                        ) : item.mediaType === 'video' ? (
                                                             <SightingVideo src={item.videoUrl} streamUrl={(item as any).streamUrl} poster={item.thumbnailUrl || item.imageUrl} noDownload={activePost.userId !== currentUserMode.userId} label={namesOf({ ...item, aiIdentifications: (item as any).aiIdentifications || (activePost as any).aiIdentifications }).common || undefined} />
                                                         ) : item.mediaType === 'audio' ? (
                                                             <SightingSound src={item.audioUrl} image={item.thumbnailUrl || item.imageUrl} noDownload={activePost.userId !== currentUserMode.userId} label={namesOf({ ...item, aiIdentifications: (item as any).aiIdentifications || (activePost as any).aiIdentifications }).common || undefined} />
@@ -2269,20 +2299,20 @@ const Community: React.FC<CommunityProps> = ({
                                             </div>
 
                                             {/* Left Arrow overlay visible on hover */}
-                                            {activeItemIndex > 0 && (
+                                            {activeSlide > 0 && (
                                                 <button
-                                                    onClick={(e) => { e.stopPropagation(); scrollToItem(activeItemIndex - 1); }}
-                                                    aria-label="Previous picture" className="absolute left-4 md:left-[4.5rem] top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-black/40 backdrop-blur-md text-white flex items-center justify-center opacity-80 md:opacity-0 md:group-hover/media:opacity-100 transition-opacity z-[175] pointer-events-auto"
+                                                    onClick={(e) => { e.stopPropagation(); scrollToItem(activeSlide - 1); }}
+                                                    aria-label="Previous picture" className="absolute left-4 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-black/40 backdrop-blur-md text-white flex items-center justify-center opacity-80 hover:opacity-100 transition-opacity z-[175] pointer-events-auto"
                                                 >
                                                     <Glyph name="chevronLeft" size={20} />
                                                 </button>
                                             )}
 
                                             {/* Right Arrow overlay visible on hover */}
-                                            {activeItemIndex < (activePost.items?.length || 1) - 1 && (
+                                            {activeSlide < slides.length - 1 && (
                                                 <button
-                                                    onClick={(e) => { e.stopPropagation(); scrollToItem(activeItemIndex + 1); }}
-                                                    aria-label="Next picture" className="absolute right-4 md:right-[4.5rem] top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-black/40 backdrop-blur-md text-white flex items-center justify-center opacity-80 md:opacity-0 md:group-hover/media:opacity-100 transition-opacity z-[175] pointer-events-auto"
+                                                    onClick={(e) => { e.stopPropagation(); scrollToItem(activeSlide + 1); }}
+                                                    aria-label="Next picture" className="absolute right-4 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-black/40 backdrop-blur-md text-white flex items-center justify-center opacity-80 hover:opacity-100 transition-opacity z-[175] pointer-events-auto"
                                                 >
                                                     <Glyph name="chevronRight" size={20} />
                                                 </button>
@@ -2290,14 +2320,14 @@ const Community: React.FC<CommunityProps> = ({
 
                                             {/* Subtle Overlay Dots centered near bottom */}
                                             <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex gap-0.5 z-[175] px-1 rounded-full bg-black/25 backdrop-blur-sm">
-                                                {activePost.items!.map((_, index) => (
+                                                {slides.map((_, index) => (
                                                     <button
                                                         key={index}
                                                         onClick={() => scrollToItem(index)}
-                                                        aria-label={`Show item ${index + 1} of ${activePost.items!.length}`}
-                                                        aria-current={index === activeItemIndex}
+                                                        aria-label={`Show picture ${index + 1} of ${slides.length}`}
+                                                        aria-current={index === activeSlide}
                                                         className="w-6 h-6 flex items-center justify-center"
-                                                    ><span className={`block w-2 h-2 rounded-full transition-all duration-300 ${index === activeItemIndex ? 'bg-white' : 'bg-white/50'}`} /></button>
+                                                    ><span className={`block w-2 h-2 rounded-full transition-all duration-300 ${index === activeSlide ? 'bg-white' : 'bg-white/50'}`} /></button>
                                                 ))}
                                             </div>
                                         </>
@@ -2325,7 +2355,7 @@ const Community: React.FC<CommunityProps> = ({
                                                 ? <img src={activePost.userAvatar} alt="" className="w-10 h-10 rounded-full object-cover" />
                                                 : <span className="w-10 h-10 rounded-full bg-[#f3efe7] flex items-center justify-center text-stone-700 font-display text-lg" aria-hidden="true">{(activePost.userName || '?').charAt(0).toUpperCase()}</span>}
                                             <span className="min-w-0">
-                                                <span className="block font-medium text-sm text-stone-900 truncate group-hover:underline decoration-stone-300 underline-offset-4">{explorerName(activePost.userName, true)}{speciesLine(activePost.userId) && <span className="font-normal text-stone-500"> · {speciesLine(activePost.userId)}</span>}</span>
+                                                <span className="block font-medium text-sm text-stone-900 truncate group-hover:underline decoration-stone-300 underline-offset-4">{explorerName(activePost.userName, true)}{speciesLine(activePost.userId) && <span className="hidden sm:inline font-normal text-stone-500"> · {speciesLine(activePost.userId)}</span>}</span>
                                                 <span className="block text-xs text-stone-500 truncate">{[(currentItem.locationArea || '').trim().replace(/^(uploaded|captured)?\s*field station$/i, '') || 'Somewhere wild', timeAgo(activePost.timestamp)].filter(Boolean).join(', ')}</span>
                                             </span>
                                         </button>
@@ -2375,25 +2405,8 @@ const Community: React.FC<CommunityProps> = ({
                                                             </button>
                                                         ) : activePost.title && !PLACEHOLDER_NAME.test(activePost.title) ? (
                                                             <h2 className="ng-title">{activePost.title}</h2>
-                                                        ) : isPostOwner && (activePost.items?.length || 0) <= 1 ? (
-                                                            naming === null ? (
-                                                                <button type="button" onClick={() => setNaming('')} className="ng-title italic text-stone-700 underline decoration-theme-accent/60 underline-offset-[6px] text-left">Name this sighting</button>
-                                                            ) : (
-                                                                <form className="flex gap-2 items-center" onSubmit={async (e) => {
-                                                                    e.preventDefault();
-                                                                    const name = naming.trim().slice(0, 80);
-                                                                    if (!name) return;
-                                                                    try {
-                                                                        await FirebaseService.updatePost(activePost.id, { labels: [name], title: name } as any);
-                                                                        setActivePost(p => p ? { ...p, labels: [name], title: name } : p);
-                                                                        setNaming(null);
-                                                                    } catch { showToast("Couldn't save the name. Try again."); }
-                                                                }}>
-                                                                    <label htmlFor={`name-${activePost.id}`} className="sr-only">Name of what you saw</label>
-                                                                    <input id={`name-${activePost.id}`} autoFocus value={naming} onChange={e => setNaming(e.target.value)} placeholder="e.g. Indian peafowl" className="ng-field flex-1 min-h-[48px] px-3.5" />
-                                                                    <button type="submit" className="ng-button-primary min-h-[48px] px-5">Save</button>
-                                                                </form>
-                                                            )
+                                                        ) : isPostOwner ? (
+                                                            <button type="button" onClick={() => setEditingWords(true)} className="ng-title italic text-stone-700 underline decoration-theme-accent/60 underline-offset-[6px] text-left">Name this sighting</button>
                                                         ) : <h2 className="ng-title italic text-stone-700">Unnamed sighting</h2>}
                                                         <Provenance item={currentItem} post={activePost} agree={agreeCount} />
                                                         {alsoSeen.length > 0 && (
@@ -2575,6 +2588,30 @@ const Community: React.FC<CommunityProps> = ({
                 onSent={onReportSent}
                 surface="post"
             />
+        )}
+
+        {editingWords && activePost && isPostOwner && (
+            <EditWordsSheet
+                post={activePost}
+                item={activeItemIndex}
+                onClose={() => setEditingWords(false)}
+                onSaved={(updates) => {
+                    const id = activePost.id;
+                    setActivePost(p => p && p.id === id ? { ...p, ...updates } : p);
+                    setPosts(prev => prev.map(p => p.id === id ? { ...p, ...updates } : p));
+                    showToast('Saved');
+                }}
+            />
+        )}
+
+        {missing && !activePost && (
+            <div className="fixed inset-0 z-[150] bg-day-bg flex flex-col items-center justify-center p-6 text-center" role="dialog" aria-modal="true" aria-labelledby="missing-title">
+                <Glyph name="leafCompass" size={40} strokeWidth={1.2} className="text-stone-400 mb-6" />
+                <h2 id="missing-title" className="ng-title italic mb-3 max-w-md">{missing === 'gone' ? 'This sighting is no longer here' : "This sighting couldn't be opened"}</h2>
+                <p className="ng-body text-stone-600 mb-8 max-w-sm">{missing === 'gone' ? 'The explorer may have removed it, or kept it to themselves.' : 'Check your connection, then try again.'}</p>
+                {missing === 'offline' && <button autoFocus onClick={() => { setMissing(null); setFetchedPostId(null); }} className="ng-button-primary mb-3">Try again</button>}
+                <button autoFocus={missing === 'gone'} onClick={() => { setMissing(null); closeDetail(); }} className={missing === 'gone' ? 'ng-button-primary' : 'ng-link-quiet min-h-[44px]'}>See what others found</button>
+            </div>
         )}
 
         {toast && <div role="status" className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[300] ng-toast animate-fade-in">{toast}</div>}

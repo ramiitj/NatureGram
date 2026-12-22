@@ -21,13 +21,14 @@ import { getDailyTheme } from '../constants/naturalists';
 import { getNaturalistExtra } from '../constants/naturalistExtras';
 import { useBackToClose } from '../services/overlayStack';
 import { watchTeen } from '../services/guardian';
+import { withUploads, throwIfStopped, UploadStopped } from '../services/uploads';
 
 interface PostSessionViewProps {
   snapshots: Snapshot[];
   summary: string;
   userMode: UserMode;
   onClose: () => void;
-  onViewFeed: () => void;
+  onViewFeed: (shared: boolean) => void;
   onSaveDraft: () => void;
   onCaptureMore?: () => void;
   onPublished?: () => void;
@@ -41,7 +42,7 @@ interface PostSessionViewProps {
 }
 
 /** Lines the app writes when a session ends on its own; they are not the guide's notes. */
-const SYSTEM_SUMMARY = /^(exploration concluded|we closed the notebook on a good walk|session ended|unfinished expedition|that's today's live time)/i;
+const SYSTEM_SUMMARY = /^(exploration concluded|we closed the notebook on a good walk|session ended|unfinished (expedition|sighting)|that's today's live time)/i;
 const guideNotesOf = (summary?: string) => {
   const t = (summary || '').trim();
   return t && !SYSTEM_SUMMARY.test(t) ? t : '';
@@ -68,6 +69,9 @@ const lifeListMilestone = (total: number, added: number) => {
   return `That makes ${total} species on your life list.`;
 };
 
+/** The photos kept with a capture. A combined picture sighting lists its own main picture first. */
+const extraPhotos = (s: Snapshot) => (s.associatedImages || []).slice(s.type === 'image' ? 1 : 0);
+
 const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSnapshots, summary, userMode, onClose, onViewFeed, onSaveDraft, onCaptureMore, onPublished, onRequireAccount, onUpdateSnapshots, geminiServiceRef, updateSnapshot, pendingSnapshotIdRef, knownSpecies }) => {
   const reduceMotion = useReducedMotion();
   const theme = getDailyTheme();
@@ -87,7 +91,9 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
   const [captionError, setCaptionError] = useState('');
   // Teen mode: the place is never shown (the server hides it too)
   const [teen, setTeen] = useState(false);
-  useEffect(() => watchTeen(s => setTeen(s.teen)), []);
+  // Under 18 and not approved yet: everything stays in their own journal (the server makes sure of it)
+  const [waiting, setWaiting] = useState(false);
+  useEffect(() => watchTeen(s => { setTeen(s.teen); setWaiting(s.teen && !s.approved); if (s.teen && !s.approved) setPostToFeed(false); }), []);
   /** Captures already shared in this review, so trying again never shares them twice */
   const publishedIdsRef = useRef<Set<string>>(new Set());
   const lastCreatedIdRef = useRef<string | null>(null);
@@ -112,6 +118,13 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
   const [isProcessing, setIsProcessing] = useState(false);
   const [isDone, setIsDone] = useState(false);
   const [currentSnapIndex, setCurrentSnapIndex] = useState(0);
+  /** Which of a capture's pictures is open: 0 is the capture itself, then its extra photos */
+  const [photoIndex, setPhotoIndex] = useState(0);
+  useEffect(() => { setPhotoIndex(0); }, [currentSnapIndex]);
+  /** How much has been uploaded (0 to 1) while sharing, and the way to stop it */
+  const [uploaded, setUploaded] = useState<number | null>(null);
+  const stopRef = useRef<AbortController | null>(null);
+  const reviewKeyRef = useRef(Math.random().toString(36).slice(2, 12));
 
   const [behavior, setBehavior] = useState("");
   const [aiInsight, setAiInsight] = useState("");
@@ -180,16 +193,19 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
   const editInsight = (v: string) => { markEdited(editedInsightRef); setAiInsight(v); persistCurrent({ aiInsight: v }); };
 
   /** The guide looks at one capture (again): its answer lands on that capture, whichever is open. */
-  const runIdentification = async (current: Snapshot) => {
+  const runIdentification = async (given: Snapshot) => {
+    const current = { ...given };
     setLookingIds(prev => new Set(prev).add(current.id));
     try {
-        const associatedImages = current.associatedImages?.map(i => i.blob).filter(Boolean) as Blob[] || [];
+        // A reopened draft: fetch its files first
+        Object.assign(current, await FirebaseService.hydrateSnapshot(given));
+        const associatedImages = (extraPhotos(current).map(i => i.blob).filter(Boolean) as Blob[]);
         const mainBlob = current.videoBlob || current.audioBlob || current.blob;
         const where = resolvedArea || (current.location && !/^-?\d/.test(current.location) ? current.location : undefined);
 
         let result;
-        if ((current.type === 'audio' || current.type === 'video') && (current.blob || associatedImages.length > 0)) {
-            // Use multimodal analysis for audio/video + images
+        if (associatedImages.length > 0 || (current.type !== 'image' && current.blob)) {
+            // The clip or sound and its photos, or several photos, looked at together
             result = await GenAiService.analyzeMultimodal(
                 current.videoBlob || current.audioBlob || null,
                 [current.blob, ...associatedImages].filter(Boolean) as Blob[],
@@ -385,13 +401,19 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
 
   const executeDispatch = async (mode: 'stitch' | 'separate', requestReview = false) => {
     setIsProcessing(true);
+    const stop = new AbortController();
+    stopRef.current = stop;
+    /** Uploads with their progress; once they are up, the server's checks can't be cancelled */
+    const publish = (snaps: Snapshot[], tagsNow: string[], extra: any) => withUploads(
+        { signal: stop.signal, onProgress: (n) => setUploaded(n) },
+        () => FirebaseService.publishPost(snaps, FirebaseService.getCurrentUserId()!, { feed: postToFeed, journal: true }, tagsNow,
+            { ...extra, shareKey: `${reviewKeyRef.current}-${snaps.map(s => s.id).join('-')}`.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 200) }));
     setPublishError('');
     setCaptionError('');
     setReviewOffer(null);
     let held = '';
     let total = 0;
     try {
-        const activeUserId = FirebaseService.getCurrentUserId()!;
         // The life list as it was before this review's first share (a retry must not count those again)
         if (!speciesBeforeRef.current) {
             const set = await FirebaseService.getMySpeciesSet();
@@ -422,18 +444,19 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
         if (mode === 'stitch') {
             const itemsForSynthesis = selectedSnapshots.map(s => ({ taxonomy: s.labels || [], ecologic: s.aiInsight || '' }));
             const synthesizedData = await GenAiService.synthesizeCollection(itemsForSynthesis).catch(() => undefined);
-            const res = await FirebaseService.publishPost(selectedSnapshots, activeUserId, { feed: postToFeed, journal: true }, cleanTags, { caption, title: synthesizedData?.title, description: synthesizedData?.description, requestReview });
+            const res = await publish(selectedSnapshots, cleanTags, { caption, title: synthesizedData?.title, description: synthesizedData?.description, requestReview });
             if (res?.id) lastCreatedIdRef.current = res.id;
-            if (res?.held) held = res.message || '';
+            if (res?.held || (postToFeed && res?.isPublic === false)) held = res.message || 'It is saved in your journal, just for you.';
             selectedSnapshots.forEach(s => publishedIdsRef.current.add(s.id));
         } else {
             // Each capture is its own sighting; those already shared in this review are skipped
             for (const snap of selectedSnapshots) {
+                throwIfStopped(stop.signal);
                 if (publishedIdsRef.current.has(snap.id)) continue;
-                const res = await FirebaseService.publishPost([snap], activeUserId, { feed: postToFeed, journal: true }, cleanTags, { caption, requestReview });
+                const res = await publish([snap], cleanTags, { caption, requestReview });
                 publishedIdsRef.current.add(snap.id);
                 if (res?.id) lastCreatedIdRef.current = res.id;
-                if (res?.held) held = res.message || '';
+                if (res?.held || (postToFeed && res?.isPublic === false)) held = res.message || 'It is saved in your journal, just for you.';
             }
         }
         const lastCreatedId = lastCreatedIdRef.current;
@@ -475,7 +498,7 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
             geminiServiceRef.current = null;
         }
     } catch (e: any) {
-        console.error('Publish failed', e);
+        if (!(e instanceof UploadStopped && e.reason === 'cancelled')) console.error('Publish failed', e);
         // Some captures went out before this one failed: say how far it got; trying again shares the rest
         const done = Array.from(selectedIndices).filter(i => snapshots[i] && publishedIdsRef.current.has(snapshots[i].id)).length;
         const partial = done > 0 && total > 0 ? `${done} of ${total} shared. Try again to share the rest. ` : '';
@@ -492,12 +515,18 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
             if (e.details?.canRequestReview) setReviewOffer({ mode });
             return;
         }
+        if (e instanceof UploadStopped) {
+            setPublishError(e.reason === 'cancelled'
+                ? `${done > 0 ? `${done} of ${total} shared. ` : ''}Stopped. Your captures are still here.`
+                : `${partial}The connection is too weak to send this just now. Your captures are safe here. Try again, or save a draft for later.`);
+            return;
+        }
         if (e?.name === 'ImageCleanError') { setPublishError(`${partial}${e.message}`); return; }
         track('post_publish_failed', { offline: navigator.onLine === false, partial: done > 0 });
         setPublishError(partial + (navigator.onLine === false
             ? "You're offline. Your captures are safe here. Reconnect and tap Share again, or save a draft."
             : "We couldn't share just now. Your captures are safe. Please try again or save a draft."));
-    } finally { setIsProcessing(false); }
+    } finally { setIsProcessing(false); setUploaded(null); stopRef.current = null; }
   };
 
   if (isDone) {
@@ -559,7 +588,7 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
                        </button>
                    )}
                    {shareNote && <p className="ng-caption" role="status">{shareNote}</p>}
-                   <button onClick={onViewFeed} className={createdPostId && postToFeed && !heldMessage ? 'ng-button-quiet w-full' : 'ng-button-primary w-full'}>See it in the wild</button>
+                   <button onClick={() => onViewFeed(postToFeed && !heldMessage)} className={createdPostId && postToFeed && !heldMessage ? 'ng-button-quiet w-full' : 'ng-button-primary w-full'}>{postToFeed && !heldMessage ? 'See it in the wild' : 'See it in your journal'}</button>
                    {onCaptureMore && <button onClick={onCaptureMore} className="ng-link-quiet min-h-[44px] inline-flex items-center gap-2"><Glyph name="eyeEar" size={20} className="text-stone-500" />Keep looking</button>}
                </div>
           </div>
@@ -581,7 +610,12 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
       .filter(c => c?.commonName && c.commonName.toLowerCase() !== (labels[0] || '').toLowerCase())
       .filter((c, i, arr) => arr.findIndex(x => x.commonName.toLowerCase() === c.commonName.toLowerCase()) === i)
       .slice(0, 3);
-  const canNameAgain = !!currentSnapshot && !lookingNow && (!stillWaiting || waitTimedOut) && !!(currentSnapshot.blob || currentSnapshot.videoBlob || currentSnapshot.audioBlob || currentSnapshot.associatedImages?.length);
+  const canNameAgain = !!currentSnapshot && !lookingNow && (!stillWaiting || waitTimedOut) && !!(currentSnapshot.blob || currentSnapshot.videoBlob || currentSnapshot.audioBlob || currentSnapshot.associatedImages?.length || currentSnapshot.url || currentSnapshot.videoUrl || currentSnapshot.audioUrl);
+  // Named by the explorer from the start: nothing on the page is said to be the guide's
+  const guideLooked = !!currentSnapshot && !!(currentSnapshot.aiResultId || currentSnapshot.aiConfidence || currentSnapshot.aiProposedLabels?.length || currentSnapshot.aiIdentifications?.length);
+  const askWords = guideLooked || currentSnapshot?.aiError ? 'Name it again' : 'Ask your guide to name it';
+  const photos = currentSnapshot ? extraPhotos(currentSnapshot).map(i => i.url).filter(Boolean) as string[] : [];
+  const shownPhoto = photoIndex > 0 ? photos[photoIndex - 1] : null;
   const nameAgain = () => { if (currentSnapshot) { track('ai_name_again', { failed: !!currentSnapshot.aiError }); runIdentification(currentSnapshot); } };
   const openPlaceSetting = () => {
       const d = detailsRef.current;
@@ -621,7 +655,9 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
           <div className="w-full bg-stone-950 shrink-0 flex items-center justify-center relative overflow-hidden group" style={{ height: '45vh' }}>
               {snapshots.length > 0 && currentSnapshot ? (
                   <div className="w-full h-full flex items-center justify-center">
-                      {currentSnapshot.type === 'video' ? (
+                      {shownPhoto ? (
+                          <img src={shownPhoto} className="w-full h-full object-contain" alt={`Extra photo ${photoIndex} of ${photos.length}`} />
+                      ) : currentSnapshot.type === 'video' ? (
                           <div className="w-full h-full relative flex items-center justify-center">
                               <video
                                   src={currentVideoUrl!}
@@ -678,6 +714,17 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
                               )}
                           </div>
                       )}
+                      {photos.length > 0 && (
+                          <div className="absolute top-4 left-[4.5rem] md:left-20 md:top-6 z-30 flex gap-2 max-w-[calc(100%-9rem)] overflow-x-auto no-scrollbar" role="group" aria-label="Pictures in this sighting">
+                              {[currentSnapshot.type === 'image' ? currentPreviewUrl : null, ...photos].map((url, i) => (
+                                  <button key={i} type="button" onClick={() => setPhotoIndex(i)} aria-pressed={photoIndex === i}
+                                      aria-label={i === 0 ? (currentSnapshot.type === 'image' ? 'First photo' : currentSnapshot.type === 'video' ? 'The clip' : 'The sound') : `Photo ${i + (currentSnapshot.type === 'image' ? 1 : 0)}`}
+                                      className={`shrink-0 w-12 h-12 rounded-md overflow-hidden border-2 flex items-center justify-center bg-stone-900 text-white ${photoIndex === i ? 'border-white' : 'border-white/30'}`}>
+                                      {url ? <img src={url} alt="" className="w-full h-full object-cover" /> : <Glyph name={currentSnapshot.type === 'video' ? 'play' : 'sound'} size={20} />}
+                                  </button>
+                              ))}
+                          </div>
+                      )}
                       {snapshots.length > 1 && <button
                           onClick={() => toggleSelection(currentSnapIndex)}
                           aria-pressed={selectedIndices.has(currentSnapIndex)}
@@ -686,7 +733,7 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
                       >
                           <Glyph name={selectedIndices.has(currentSnapIndex) ? 'checkCircle' : 'plusCircle'} size={24} />
                       </button>}
-                      {(currentSnapshot.type === 'image' || currentSnapshot.type === 'video') && (
+                      {!shownPhoto && (currentSnapshot.type === 'image' || currentSnapshot.type === 'video') && (
                           <button
                               onClick={async () => {
                                   if (currentSnapshot.type === 'image') {
@@ -770,6 +817,8 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
                                                   <Glyph name="sound" size={24} className="text-white/80" />
                                               </div>
                                           )
+                                      ) : snap.type === 'video' && !(objectUrls[snap.id]?.image || snap.url) ? (
+                                          <video src={`${objectUrls[snap.id]?.video || snap.videoUrl}#t=0.1`} muted playsInline preload="metadata" className="w-full h-full object-cover bg-stone-900" style={{ transform: `rotate(${snap.rotation || 0}deg)` }} />
                                       ) : (
                                           <img
                                             src={objectUrls[snap.id]?.image || snap.url}
@@ -809,7 +858,7 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
                                       ? <><Glyph name="guide" size={14} className="text-stone-500" /><span className="text-stone-700">Your guide is taking too long. You can name it yourself.</span></>
                                       : lookingNow
                                       ? <><span className="inline-flex" aria-hidden="true"><Glyph name="guide" size={14} /></span>Identifying…</>
-                                      : <>{nameFromGuide && confidenceWords(currentSnapshot?.aiConfidence) && <><Glyph name="guide" size={14} className="text-stone-500" /><span className="text-stone-700">From your guide (AI): {confidenceWords(currentSnapshot?.aiConfidence)}.</span></>}<span>Change it if it's wrong.</span></>}
+                                      : <>{nameFromGuide && confidenceWords(currentSnapshot?.aiConfidence) && <><Glyph name="guide" size={14} className="text-stone-500" /><span className="text-stone-700">From your guide (AI): {confidenceWords(currentSnapshot?.aiConfidence)}.</span></>}<span>{guideLooked && labels[0] ? "Change it if it's wrong." : labels[0] ? 'Named by you.' : "Type a name if you know it, or leave it blank for others to help."}</span></>}
                               </p>
                               {!lookingNow && candidates.length > 0 && (
                                   <div className="mt-3">
@@ -832,7 +881,7 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
                               )}
                               {canNameAgain && (
                                   <button type="button" onClick={nameAgain} className="mt-2 ng-link-quiet min-h-[44px] inline-flex items-center gap-2">
-                                      <Glyph name="guide" size={16} className="text-stone-500" />Name it again
+                                      <Glyph name="guide" size={16} className="text-stone-500" />{askWords}
                                   </button>
                               )}
                           </section>
@@ -844,7 +893,7 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
                               const quiet = 'text-sm text-stone-700 border-l border-stone-300 pl-3.5 py-1 leading-[1.6] flex gap-2';
                               const note: React.ReactNode =
                                   currentSnapshot?.aiSafetyNote && !fungi ? <p className="text-sm text-red-900 border-l-2 border-red-700 pl-3.5 py-1 leading-[1.6]">{currentSnapshot.aiSafetyNote}</p>
-                                  : currentSnapshot?.aiError ? <p className={warn}>{currentSnapshot.aiError.replace(/[.\s]+$/, '')}. Name it yourself, or tap Name it again.</p>
+                                  : currentSnapshot?.aiError ? <p className={warn}>{currentSnapshot.aiError.replace(/[.\s]+$/, '')}. Name it yourself, or ask your guide again.</p>
                                   : currentSnapshot?.aiFlags?.isNatureSubject === false ? <p className={warn}>This doesn't look like wild nature.</p>
                                   : anyPeople ? <p className={quiet}><Glyph name="person" size={20} className="text-stone-500 shrink-0" /><span>People may be visible. Share only if they're happy to appear.</span></p>
                                   : anySensitive ? <p className={quiet}><Glyph name="shield" size={20} className="text-stone-500 shrink-0" /><span>Location hidden to protect this species.</span></p>
@@ -874,11 +923,12 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
                           {/* 3. Who can see it */}
                           <fieldset>
                               <legend className="block ng-label mb-2">Who can see it?</legend>
-                              <div className="grid grid-cols-2 gap-3">
+                              {waiting && <p className="mb-3 text-sm text-stone-600 leading-[1.6]">Sharing opens once a grown-up says yes. Until then your sightings are saved for you.</p>}
+                              <div className={`grid gap-3 ${waiting ? '' : 'grid-cols-2'}`}>
                                   {([
                                       { v: true, icon: 'public', title: 'Share with everyone', desc: 'Everyone on NatureGram, and your journal' },
                                       { v: false, icon: 'fingerprint', title: 'Only me', desc: 'Just in your journal' },
-                                  ]).map(opt => (
+                                  ]).filter(opt => !waiting || !opt.v).map(opt => (
                                       <label key={String(opt.v)} className={`cursor-pointer p-4 rounded-xl border transition-colors has-[:focus-visible]:ring-[3px] has-[:focus-visible]:ring-theme-accent/40 ${postToFeed === opt.v ? 'border-stone-900' : 'border-stone-200 hover:border-stone-300'}`}>
                                           <input type="radio" name="audience" className="sr-only" checked={postToFeed === opt.v} onChange={() => setPostToFeed(opt.v)} />
                                           <span className="flex items-center gap-2 font-medium text-stone-900">{opt.icon === 'fingerprint' ? <Glyph name="rings" size={20} /> : <Glyph name="globe" size={20} />}{opt.title}</span>
@@ -904,7 +954,7 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
                           {/* Everything else, already filled in by the guide */}
                           <details ref={detailsRef} className="group border-y border-stone-200/80">
                               <summary className="cursor-pointer list-none flex items-center justify-between gap-3 min-h-[56px] font-medium text-stone-800 text-sm">
-                                  <span>More details <span className="font-normal text-stone-500">· from your guide (AI)</span></span>
+                                  <span>More details{guideLooked && <span className="font-normal text-stone-500"> · from your guide (AI)</span>}</span>
                                   <Glyph name="chevronDown" size={20} className="text-stone-500 transition-transform group-open:rotate-180" />
                               </summary>
                               <div className="pb-6 pt-2 space-y-7">
@@ -1048,7 +1098,7 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
                   {isProcessing ? (
                       <>
                           <span className="w-4 h-4 border-[1.5px] border-white/80 border-t-transparent animate-spin rounded-full" aria-hidden="true" />
-                          <span>Publishing…</span>
+                          <span>{uploaded !== null && uploaded < 1 ? `Uploading ${Math.round(uploaded * 100)}%` : postToFeed ? 'Sharing…' : 'Saving…'}</span>
                       </>
                   ) : (blockedByGuide ? (
                       <>
@@ -1064,6 +1114,14 @@ const PostSessionView: React.FC<PostSessionViewProps> = ({ snapshots: initialSna
                       </>
                   ))}
               </button>
+              {isProcessing && uploaded !== null && uploaded < 1 && (
+                  <div className="max-w-2xl mx-auto mt-2 flex items-center gap-4">
+                      <div className="flex-1 h-1 rounded-full bg-stone-200 overflow-hidden" role="progressbar" aria-label="Uploading" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(uploaded * 100)}>
+                          <div className="h-full bg-stone-900 transition-[width] duration-300" style={{ width: `${Math.round(uploaded * 100)}%` }} />
+                      </div>
+                      <button type="button" onClick={() => stopRef.current?.abort()} className="ng-link-quiet min-h-[44px]">Stop</button>
+                  </div>
+              )}
           </div>
       </main>
 

@@ -164,6 +164,9 @@ const UploadModal: React.FC<UploadModalProps> = ({
   const [isProcessing, setIsProcessing] = useState(false);
   const [processingStatus, setProcessingStatus] = useState("");
   const [shouldStitch, setShouldStitch] = useState(true);
+  // A sighting holds one clip or sound with its photos: with more, each file is its own sighting
+  const clipCount = items.filter(i => i.type !== 'image').length;
+  const canStitch = items.length > 1 && clipCount <= 1;
   const [uploadError, setUploadError] = useState<string | null>(null);
   /** Why the guide can't look today (allowance used); naming them yourself still works */
   const [guideBlocked, setGuideBlocked] = useState<string | null>(null);
@@ -312,7 +315,7 @@ const UploadModal: React.FC<UploadModalProps> = ({
       const collectionItemsForSynthesis: { taxonomy: string[]; ecologic: string }[] = [];
 
       // Check if we can perform a multimodal combined analysis if stitched
-      if (shouldStitch && items.length > 1) {
+      if (shouldStitch && canStitch) {
         if (useGuide) setProcessingStatus("Your guide is looking at them together…");
         const imageItems = items.filter(i => i.type === 'image');
         const mediaItem = items.find(i => i.type === 'video' || i.type === 'audio');
@@ -477,7 +480,7 @@ const UploadModal: React.FC<UploadModalProps> = ({
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-3 text-sm">
                 <span className="ng-label">Your files <span className="font-normal text-stone-500">({items.length} of 5)</span></span>
-                {items.length > 1 && (
+                {canStitch && (
                   <label className="flex items-center gap-2 cursor-pointer text-stone-700">
                     <input
                       type="checkbox"
@@ -489,6 +492,10 @@ const UploadModal: React.FC<UploadModalProps> = ({
                   </label>
                 )}
               </div>
+
+              {items.length > 1 && !canStitch && (
+                <p className="ng-caption">With more than one clip or sound, each file becomes its own sighting. You can put them together in the next step.</p>
+              )}
 
               <ul className="max-h-56 overflow-y-auto pr-1 no-scrollbar border-t border-stone-200/80">
                 {items.map((item) => (

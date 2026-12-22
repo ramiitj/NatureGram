@@ -80,6 +80,8 @@ const SearchPanel: React.FC<SearchPanelProps> = ({
   const term = query.trim();
   const [posts, setPosts] = useState<CommunityPost[] | null>(null);
   const [users, setUsers] = useState<UserProfileData[]>([]);
+  /** Nothing matched as typed: these are the nearest spellings */
+  const [close, setClose] = useState(false);
   const [searching, setSearching] = useState(false);
   /** Choosing a species narrows the sightings to it, the same in the feed and in Explore */
   const [only, setOnly] = useState<{ key: string; name: string } | null>(null);
@@ -94,9 +96,10 @@ const SearchPanel: React.FC<SearchPanelProps> = ({
     const t = window.setTimeout(() => {
       track('search', { length: term.length });
       const people = term.startsWith('#') ? Promise.resolve([] as UserProfileData[]) : FirebaseService.searchUsers(term).catch(() => [] as UserProfileData[]);
-      Promise.all([FirebaseService.searchPosts(term, 40).catch(() => [] as CommunityPost[]), people]).then(([p, u]) => {
+      Promise.all([FirebaseService.searchPosts(term, 40).catch(() => [] as CommunityPost[]), people]).then(async ([p, u]) => {
+        const near = !p.length && !u.length && !term.startsWith('@') ? await FirebaseService.searchClose(term).catch(() => [] as CommunityPost[]) : [];
         if (!alive) return;
-        setPosts(p); setUsers(u); setSearching(false);
+        setPosts(p.length ? p : near); setClose(near.length > 0); setUsers(u); setSearching(false);
       });
     }, 300);
     return () => { alive = false; window.clearTimeout(t); };
@@ -138,7 +141,7 @@ const SearchPanel: React.FC<SearchPanelProps> = ({
   const summary = posts === null ? '' : `${posts.length} ${posts.length === 1 ? 'sighting' : 'sightings'}${users.length ? ` and ${users.length} ${users.length === 1 ? 'explorer' : 'explorers'}` : ''}`;
   const sightings = useMemo(() => (posts || []).filter(p => !only || String(p.labels?.[0] || '').trim().toLowerCase() === only.key), [posts, only]);
   // Only a short status is announced, never the whole results region
-  const status = !open || term.length < 2 ? '' : searching ? 'Looking…' : nothing ? `Nothing matches ${term}` : summary;
+  const status = !open || term.length < 2 ? '' : searching ? 'Looking…' : nothing ? `Nothing matches ${term}` : close ? `Nothing is spelled ${term}. Showing the closest: ${summary}` : summary;
 
   return (
     <div className="flex flex-col gap-4">
@@ -190,6 +193,7 @@ const SearchPanel: React.FC<SearchPanelProps> = ({
             <p className="ng-small">Nothing matches “{term}” yet. Try another word.</p>
           ) : (
             <>
+              {close && <p className="ng-small">Nothing is spelled “{term}”. These are the closest.</p>}
               {species.length > 0 && (
                 <section aria-label="Species">
                   <Heading>Species</Heading>

@@ -69,7 +69,7 @@ const GuardianCare: React.FC<{ uids: string[]; me: string; onToast?: (m: string)
               </div>
             ) : (
               <div className="mt-3 flex gap-3">
-                {c.status === 'approved' && <button type="button" onClick={() => setConfirm({ uid: c.uid, kind: 'withdraw' })} className="ng-button-quiet flex-1 min-h-[44px] text-sm">Withdraw consent</button>}
+                {c.status === 'approved' && <button type="button" onClick={() => setConfirm({ uid: c.uid, kind: 'withdraw' })} className="ng-button-quiet flex-1 min-h-[44px] px-3 text-sm whitespace-nowrap">Withdraw consent</button>}
                 <button type="button" onClick={() => setConfirm({ uid: c.uid, kind: 'delete' })} className="ng-button-quiet flex-1 min-h-[44px] text-sm !text-red-800 !border-red-200">Delete account</button>
               </div>
             ))}

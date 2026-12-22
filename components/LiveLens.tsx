@@ -67,6 +67,15 @@ const TALK_AI_KEY = 'naturegram_talk_ai_note';
 const BACKGROUND_GRACE_MS = 60_000;
 
 /** Why the live guide stopped, in plain words, when we know. */
+/** The caption shows the latest words, a few lines at most; the transcript keeps everything. */
+const captionTail = (text: string) => {
+  const t = plainText(text).trim();
+  if (t.length <= 170) return t;
+  const tail = t.slice(-170);
+  const cut = tail.search(/[.!?]\s+\S/);
+  return cut > -1 && cut < 110 ? tail.slice(cut + 1).trim() : `…${tail.slice(tail.indexOf(' ') + 1)}`;
+};
+
 const liveFailureReason = (err?: any) => {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return "You're offline, so your guide can't talk.";
   const code = Number(err?.code) || 0;
@@ -252,6 +261,8 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
   const [analysisStatus, setAnalysisStatus] = useState<{type: 'success' | 'error' | 'processing', text: string} | null>(null);
   // The sighting card rests until the next capture or until the explorer puts it away (no countdown)
   const [latestSighting, setLatestSighting] = useState<SightingCard | null>(null);
+  // The guide's first answer takes the tip's place for good
+  useEffect(() => { if (latestSighting && firstLine) dismissFirstLine(); }, [latestSighting, firstLine, dismissFirstLine]);
   const reduceMotion = useReducedMotion();
 
   // Life-list awareness: which species the explorer already has, so a first can be marked as one
@@ -1000,10 +1011,15 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
       // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedMode, finalizeSession]);
 
+  // Set when the guide finishes a turn: the next words start a new line in the transcript, and the
+  // caption stays until the voice has caught up with them
+  const turnEndedRef = useRef(false);
   const addToChat = useCallback((role: 'user' | 'assistant' | 'system', text: string, links?: GroundingLink[]) => {
+    const newTurn = turnEndedRef.current;
+    if (role !== 'system') turnEndedRef.current = false;
     setChatHistory(prev => {
         const lastMsg = prev[prev.length - 1];
-        if (lastMsg && lastMsg.role === role && role !== 'system') {
+        if (lastMsg && lastMsg.role === role && role !== 'system' && !newTurn) {
              return prev.map((msg, i) => i === prev.length - 1 ? { ...msg, text: text, groundingLinks: links || msg.groundingLinks } : msg);
         }
         return [...prev, { id: Date.now().toString(), role, text, timestamp: new Date(), groundingLinks: links }];
@@ -1278,6 +1294,7 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
     activeSourcesRef.current.add(source);
     source.onended = () => {
       activeSourcesRef.current.delete(source);
+      if (activeSourcesRef.current.size === 0 && turnEndedRef.current) setLiveCaption('');
       if (activeSourcesRef.current.size === 0 && agentState !== 'FINALIZING' && agentState !== 'RECONNECTING') setAgentState('IDLE');
     };
   };
@@ -1368,7 +1385,7 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
             onAudioData: playAudioData,
             onInterrupted: () => { stopAllAudio(); if(agentState !== 'FINALIZING') setAgentState('HEARING_USER'); },
             onTranscript: (text, isUser, links) => addToChat(isUser ? 'user' : 'assistant', text, links),
-            onTurnComplete: () => { setLiveCaption(""); },
+            onTurnComplete: () => { turnEndedRef.current = true; if (activeSourcesRef.current.size === 0) setLiveCaption(""); },
             onToolCall: handleToolCall,
             onConnectionStateChange: (state) => {
                 console.debug("Connection state changed:", state);
@@ -1788,7 +1805,7 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
               </button>
           )}
       </div>
-      {firstLine && agentState !== 'FINALIZING' && !sessionError && (
+      {firstLine && !latestSighting && !liveCaption && agentState !== 'FINALIZING' && !sessionError && (
           <div className="absolute bottom-[calc(env(safe-area-inset-bottom)+14.5rem)] inset-x-4 z-[117] flex justify-center pointer-events-none">
               <p className="pointer-events-auto max-w-sm bg-black/50 backdrop-blur-md text-white/90 rounded-full pl-4 pr-1 py-1 flex items-center gap-3 text-sm leading-snug">
                   <span className="block w-6 h-px bg-theme-vivid shrink-0" aria-hidden="true" />
@@ -1942,7 +1959,7 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
               {liveCaption && (
                   <div className="animate-fade-in bg-black/45 backdrop-blur-xl px-7 py-5 rounded-2xl max-w-sm mx-auto">
                       <p className="text-xs font-medium mb-3 text-white/70 flex items-center justify-center gap-3"><span className="block w-6 h-px bg-theme-vivid" aria-hidden="true" />Your guide</p>
-                      <p className="font-display italic text-[20px] text-white leading-[1.35]">"{liveCaption}"</p>
+                      <p className="font-display italic text-[20px] text-white leading-[1.35]">“{captionTail(liveCaption)}”</p>
                   </div>
               )}
           </div>

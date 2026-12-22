@@ -26,6 +26,8 @@ export class GeminiLiveService {
   private isManuallyClosed = false;
   private reconnectAttempts = 0;
   private maxReconnectAttempts = 5;
+  // Sessions that opened and were closed before the guide said anything: it isn't coming back soon
+  private refusals = 0;
   private reconnectTimeoutId: any = null;
   
   private systemInstruction: string = '';
@@ -62,6 +64,7 @@ export class GeminiLiveService {
 
   public async connect() {
     this.isManuallyClosed = false;
+    this.refusals = 0;
     await this.internalConnect();
   }
 
@@ -185,6 +188,7 @@ export class GeminiLiveService {
         });
       }
       let opened = false;
+      let answered = false;
       let fellBack = false;
       // A direct session that never opened goes back to the proxy, once
       const tryFallback = (reason: unknown) => {
@@ -204,6 +208,8 @@ export class GeminiLiveService {
               { functionDeclarations: tools }
           ],
           responseModalities: [Modality.AUDIO],
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
           speechConfig: {
             voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
           },
@@ -213,13 +219,20 @@ export class GeminiLiveService {
                 console.debug("[GeminiLiveService] onopen called");
                 opened = true;
                 if (isDirect && this.direct) this.direct.openedAt = Date.now();
-                this.connected = true;
-                this.reconnectAttempts = 0;
-                this.delegate.onConnectionStateChange?.('CONNECTED');
-                console.debug("[GeminiLiveService] Live session established.");
             },
             onmessage: async (message: LiveServerMessage) => {
                 console.debug("[GeminiLiveService] onmessage received", Object.keys(message));
+                // An open socket isn't a guide yet: when Gemini refuses the session (no credit, a wrong model)
+                // it opens and closes straight away. The first message is the proof that it is really there;
+                // counting from it keeps the retry limit working instead of reconnecting for ever.
+                if (!answered && !this.isManuallyClosed) {
+                    answered = true;
+                    this.connected = true;
+                    this.reconnectAttempts = 0;
+                    this.refusals = 0;
+                    this.delegate.onConnectionStateChange?.('CONNECTED');
+                    console.debug("[GeminiLiveService] Live session established.");
+                }
                 if (this.sessionPromise) {
                     this.handleMessage(message, this.sessionPromise);
                 }
@@ -234,9 +247,10 @@ export class GeminiLiveService {
                 const governed = e.code === 1008 || (e.code >= 4000 && e.code <= 4999)
                     || /timeout|session/i.test(e.reason || '')
                     || (typeof document !== 'undefined' && document.visibilityState === 'hidden');
-                if (governed && !this.isManuallyClosed) {
+                const refused = opened && !answered && ++this.refusals >= 3;
+                if ((governed || refused) && !this.isManuallyClosed) {
                     this.isManuallyClosed = true;
-                    this.delegate.onError?.(Object.assign(new Error(e.reason || 'The live guide session ended.'), { code: e.code, governed: true }));
+                    this.delegate.onError?.(Object.assign(new Error(e.reason || 'The live guide session ended.'), { code: e.code, governed }));
                     this.delegate.onConnectionStateChange?.('DISCONNECTED');
                 } else if (!this.isManuallyClosed) {
                     this.handleReconnect();
@@ -388,7 +402,8 @@ export class GeminiLiveService {
                 }],
                 turnComplete: true
             });
-            if (this.delegate.onTranscript) {
+            // The app's own notes to the guide aren't the explorer's words
+            if (this.delegate.onTranscript && !/^\[SYSTEM\b/.test(text)) {
                 this.delegate.onTranscript(text, true);
             }
         } catch (e) {
@@ -402,8 +417,10 @@ export class GeminiLiveService {
       this.delegate.onInterrupted?.();
     }
 
-    const base64Audio = message.serverContent?.modelTurn?.parts?.[0]?.inlineData?.data;
-    if (base64Audio) {
+    // One message can carry several pieces of sound; play them in order
+    for (const part of message.serverContent?.modelTurn?.parts || []) {
+      const base64Audio = part?.inlineData?.data;
+      if (!base64Audio) continue;
       try {
         const audioBytes = new Uint8Array(base64ToArrayBuffer(base64Audio));
         const audioBuffer = await decodeAudioData(audioBytes, this.outputAudioContext);

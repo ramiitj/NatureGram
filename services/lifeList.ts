@@ -27,6 +27,21 @@ export interface LifeEntry {
   postId: string;
 }
 
+/**
+ * Scientific names, for sightings labelled only in Latin ("Gazella bennettii"): family and order
+ * endings, then common genera. Matched against whole words, before the everyday names.
+ * Kept the same in services/lifeList.ts and server/seo.js.
+ */
+const LATIN: [LifeGroup, RegExp][] = [
+  ['Fungi', /\b(agaricales|polyporales|boletales|russulales|fungi|amanita|boletus|agaricus|cantharellus|morchella|russula|lactarius|cortinarius|mycena|ganoderma|trametes|pleurotus|coprinus|coprinellus|marasmius|termitomyces|lycoperdon|laetiporus|auricularia|schizophyllum|hygrocybe|xylaria|cladonia|xanthoria|parmelia|usnea|physarum|fuligo)\b/i],
+  ['Birds', /\b(aves|passeriformes|(?:accipitr|anser|apod|bucerot|caprimulg|charadri|ciconi|columb|coraci|cucul|falcon|gall|gru|otid|pelecan|phoenicopter|pic|podiciped|procellari|psittac|pteroclid|sphenisc|strig|sul|trogon)iformes|accipiter|acridotheres|acrocephalus|actitis|aegithina|aegypius|aethopyga|alauda|alcedo|amandava|amaurornis|ammomanes|ammoperdix|anas|anastomus|anhinga|anser|anthus|antigone|apus|aquila|ara|ardea|ardeola|ardeotis|argya|artamus|asio|athene|aythya|bostrychia|branta|bubo|bubulcus|burhinus|buteo|butorides|cacatua|calidris|caprimulgus|carduelis|carpodacus|cathartes|centropus|cercomela|ceryle|chalcophaps|charadrius|chloropsis|chrysocolaptes|chrysomma|ciconia|cinnyris|circaetus|circus|cisticola|clamator|clanga|columba|copsychus|coracias|coracina|coragyps|corvus|coturnix|cuculus|curruca|cyanistes|cyanocitta|cygnus|cyornis|dendrocitta|dendrocopos|dendrocygna|dicaeum|dicrurus|dinopium|ducula|egretta|elanus|emberiza|eremopterix|erithacus|esacus|estrilda|eudynamys|eumyias|euodice|eurystomus|falco|ficedula|francolinus|fringilla|fulica|galerida|gallinago|gallinula|gallus|gelochelidon|geokichla|glareola|glaucidium|gracupica|grus|gyps|haematopus|halcyon|haliaeetus|haliastur|harpactes|hieraaetus|himantopus|hirundo|hydrophasianus|hypothymis|ketupa|lanius|larus|leiothrix|leptocoma|leptoptilos|lonchura|lophura|luscinia|machlolophus|megaceryle|merops|mesophoyx|metopidius|microcarbo|milvus|mirafra|monticola|motacilla|muscicapa|mycteria|myophonus|neophron|nisaetus|numenius|numida|nycticorax|ocyceros|oenanthe|oriolus|ortygornis|orthotomus|otus|pandion|pardirallus|parus|passer|pavo|pelargopsis|pelecanus|perdicula|pericrocotus|phalacrocorax|phasianus|phoenicopterus|phoenicurus|phylloscopus|pica|picus|pitta|platalea|plegadis|ploceus|pluvialis|podiceps|porphyrio|porzana|prinia|psarisomus|psilopogon|psittacula|pterocles|ptyonoprogne|pycnonotus|rallus|rhipidura|rostratula|rusticola|saxicola|saxicoloides|setophaga|sitta|spatula|spheniscus|spilopelia|spilornis|sterna|streptopelia|strix|struthio|sturnia|sturnus|sylvia|tachybaptus|tadorna|tephrodornis|terpsiphone|threskiornis|tockus|tragopan|treron|tringa|troglodytes|turdoides|turdus|turnix|tyto|upupa|urocissa|vanellus|vultur|yungipicus|zoothera|zosterops)\b/i],
+  ['Insects', /\b(insecta|arachnida|araneae|lepidoptera|coleoptera|odonata|hymenoptera|diptera|hemiptera|orthoptera|mantodea|nymphalidae|papilionidae|pieridae|lycaenidae|hesperiidae|apis|bombus|xylocopa|amegilla|vespa|vespula|polistes|ropalidia|camponotus|formica|lasius|oecophylla|solenopsis|papilio|graphium|pachliopta|troides|danaus|euploea|tirumala|parantica|junonia|hypolimnas|vanessa|aglais|neptis|euthalia|ypthima|mycalesis|melanitis|catopsilia|eurema|delias|pieris|belenois|cepora|colotis|zizina|zizeeria|chilades|actias|attacus|antheraea|macroglossum|daphnis|coccinella|harmonia|cheilomenes|oryctes|lucanus|orthetrum|pantala|crocothemis|trithemis|brachythemis|diplacodes|ceriagrion|ischnura|agriocnemis|libellula|anax|mantis|hierodula|schistocerca|gryllus|musca|eristalis|episyrphus|aedes|culex|anopheles|dysdercus|argiope|nephila|trichonephila|araneus|neoscona|gasteracantha|latrodectus|heteropoda|plexippus|hersilia|scolopendra|heterometrus|buthus)\b/i],
+  ['Mammals', /\b(mammalia|carnivora|primates|rodentia|chiroptera|cetacea|artiodactyla|canis|vulpes|cuon|lycaon|felis|panthera|prionailurus|lynx|caracal|acinonyx|puma|leopardus|neofelis|ursus|melursus|helarctos|ailurus|ailuropoda|lutra|lutrogale|aonyx|enhydra|martes|mustela|meles|mellivora|herpestes|urva|suricata|viverra|viverricula|paradoxurus|hyaena|crocuta|gazella|antilope|boselaphus|tetracerus|axis|cervus|rusa|muntiacus|moschus|odocoileus|capreolus|alces|rangifer|bos|bubalus|bison|syncerus|capra|ovis|hemitragus|nilgiritragus|naemorhedus|capricornis|oryx|connochaetes|aepyceros|giraffa|sus|phacochoerus|equus|rhinoceros|ceratotherium|diceros|hippopotamus|elephas|loxodonta|camelus|macaca|semnopithecus|trachypithecus|papio|gorilla|pan troglodytes|pongo|hoolock|hylobates|loris|lemur|ratufa|funambulus|sciurus|tamias|callosciurus|petaurista|marmota|rattus|mus|bandicota|tatera|meriones|hystrix|castor|lepus|oryctolagus|ochotona|erinaceus|hemiechinus|paraechinus|suncus|sorex|talpa|pteropus|rousettus|cynopterus|pipistrellus|myotis|rhinolophus|manis|physeter|balaenoptera|megaptera|orcinus|tursiops|delphinus|stenella|sousa|platanista|orcaella|phocoena|dugong|trichechus|phoca|zalophus|mirounga|macropus|osphranter|phascolarctos|didelphis|procyon|mephitis)\b/i],
+  ['Reptiles & amphibians', /\b(reptilia|amphibia|squamata|testudines|crocodylia|anura|calotes|sitana|psammophilus|draco|laudakia|trapelus|uromastyx|saara|hemidactylus|cnemaspis|cyrtodactylus|eutropis|lygosoma|varanus|chamaeleo|iguana|anolis|lacerta|podarcis|naja|ophiophagus|bungarus|daboia|echis|craspedocephalus|trimeresurus|vipera|crotalus|python|eryx|ptyas|coelognathus|lycodon|oligodon|ahaetulla|dendrelaphis|fowlea|xenochrophis|natrix|boiga|geochelone|lissemys|melanochelys|pangshura|batagur|nilssonia|chelonia|lepidochelys|eretmochelys|caretta|testudo|trachemys|crocodylus|gavialis|alligator|caiman|duttaphrynus|bufo|rana|hoplobatrachus|euphlyctis|sphaerotheca|fejervarya|minervarya|polypedates|rhacophorus|raorchestes|indirana|nyctibatrachus|microhyla|uperodon|hyla|triturus|salamandra|tylototriton|ambystoma)\b/i],
+  ['Water life', /\b(actinopterygii|chondrichthyes|cnidaria|echinodermata|labeo|catla|cirrhinus|cyprinus|puntius|pethia|tor|channa|clarias|wallago|oreochromis|poecilia|gambusia|danio|salmo|oncorhynchus|anguilla|periophthalmus|boleophthalmus|amphiprion|hippocampus|pterois|rhincodon|carcharodon|sphyrna|manta|mobula|uca|austruca|ocypode|scylla|coenobita|acropora|porites|heteractis|physalia|aurelia|chrysaora|velella|octopus|sepia|asterias|linckia|diadema)\b/i],
+  ['Plants', /\b(plantae|\w{2,}aceae|acacia|vachellia|senegalia|albizia|prosopis|neltuma|ficus|azadirachta|mangifera|butea|bombax|cassia|senna|delonix|dalbergia|tectona|shorea|terminalia|syzygium|aegle|ziziphus|salvadora|capparis|calotropis|leptadenia|tecomella|tamarindus|bauhinia|plumeria|nerium|jasminum|hibiscus|bougainvillea|lantana|tridax|parthenium|ageratum|datura|solanum|ocimum|nelumbo|nymphaea|ipomoea|clitoria|mimosa|quercus|acer|pinus|cedrus|abies|picea|betula|fagus|salix|populus|ulmus|fraxinus|prunus|rosa|rubus|rhododendron|primula|gentiana|impatiens|begonia|dendrobium|bulbophyllum|vanda|orchis|ophrys|bambusa|phoenix dactylifera|cocos|borassus|cynodon|saccharum|cenchrus|typha|phragmites|cyperus|opuntia|euphorbia|aloe|agave|taraxacum|bellis|helianthus|trifolium|papaver|tulipa|narcissus|viola|digitalis|urtica|drosera|nepenthes|pteris|adiantum|polytrichum|sphagnum|marchantia)\b/i],
+];
+
 const RX: [LifeGroup, RegExp][] = [
   ['Fungi', /(mushroom|fung|toadstool|amanita|bolete|chanterelle|morel|agaric|russula|lactarius|cortinarius|polypore|puffball|mycena|psilocybe|galerina|lepiota|coprinus|pleurotus|bracket|lichen|mould|mold)/i],
   ['Birds', /(bird|sparrow|robin|crow|raven|jay|finch|warbler|thrush|owl|hawk|eagle|kite|falcon|kestrel|heron|egret|stork|crane|duck|goose|swan|gull|tern|pigeon|dove|parrot|parakeet|myna|starling|bulbul|kingfisher|roller|hoopoe|bee-eater|drongo|swallow|swift|martin|wren|tit\b|chickadee|woodpecker|barbet|cuckoo|koel|peacock|peafowl|pheasant|partridge|quail|sandpiper|plover|lapwing|cormorant|pelican|flamingo|ibis|vulture|magpie|oriole|sunbird|hummingbird|weaver|munia|lark|pipit|wagtail|shrike|babbler|minivet|prinia|tailorbird|flycatcher|redstart|chat\b|wheatear|nuthatch|treecreeper|grebe|coot|moorhen|rail\b|bittern|darter|coucal|hornbill|shikra|harrier|buzzard|osprey|francolin|junglefowl|fowl|rosefinch|iora|white-eye|bushchat|stonechat|robin|kite|jacana|stilt|avocet|curlew|godwit|snipe|loon|puffin|albatross|petrel|shearwater|frigatebird|booby|gannet|sandgrouse|nightjar|frogmouth|trogon|toucan|tanager|cardinal|grosbeak|bunting|sparrow|blackbird|bluebird|mockingbird|catbird|vireo|kinglet|phoebe|pewee|kingbird|aves|passer|corvus|columba|turdus|centropus|accipiter|milvus|halcyon|ardea|egretta)/i],
@@ -38,15 +53,24 @@ const RX: [LifeGroup, RegExp][] = [
   ['Other life', /(snail|slug|mollus|clam|mussel|oyster|worm|earthworm|leech|sponge)/i],
 ];
 
-/** Which group of life a sighting belongs to, from its labels, tags and AI identification. */
+const groupFromText = (t: string): LifeGroup | null => {
+  if (!t) return null;
+  for (const [g, rx] of LATIN) if (rx.test(t)) return g;
+  for (const [g, rx] of RX) if (rx.test(t)) return g;
+  return null;
+};
+
+/**
+ * Which group of life a sighting belongs to. Its own name decides, then its scientific name, then the
+ * guide's record; what else is in view, and tags ("#birds" on a tree with a nest), only when those say nothing.
+ */
 export const groupOf = (p: any): LifeGroup => {
-  const hay = [
-    ...(p?.labels || []),
-    ...(p?.tags || []),
-    ...((p?.aiIdentifications || p?.items?.[0]?.aiIdentifications || []) as any[]).flatMap(i => [i?.commonName, i?.scientificName]),
-  ].filter(Boolean).join(' ');
   if (p?.aiFlags?.fungi) return 'Fungi';
-  for (const [g, rx] of RX) if (rx.test(hay)) return g;
+  const labels = ((p?.labels || []) as any[]).map(l => String(l || '').trim()).filter(Boolean);
+  const ids = (p?.aiIdentifications || p?.items?.[0]?.aiIdentifications || []) as any[];
+  const same = ids.find(i => [i?.commonName, i?.scientificName].some(n => n && String(n).toLowerCase() === (labels[0] || '').toLowerCase()));
+  const words = [labels[0], same?.scientificName, same?.commonName, ...labels.slice(1), ...ids.flatMap(i => [i?.scientificName, i?.commonName]), (p?.tags || []).join(' ').replace(/#/g, ' ')];
+  for (const w of words) { const g = groupFromText(String(w || '')); if (g) return g; }
   return 'Other life';
 };
 
@@ -152,6 +176,8 @@ export const reconciledStats = (profile: any): { species: number; sightings: num
 };
 
 const BINOMIAL = /^[A-Z][a-z]+ [a-z]+(?: [a-z]+)?$/;
+// "Brahminy starling" is shaped like a Latin name; its second word doesn't end like one
+const LATIN_ENDING = /^\S+ \S*(?:us|a|um|is|ae|i|ens|ans|os|ix|ax|or|e)$/;
 
 /**
  * The name to lead with and the Latin to put underneath. A sighting labelled only with its
@@ -169,6 +195,7 @@ export const namesOf = (p: any): { common: string; latin?: string } => {
     if (BINOMIAL.test(b) && !BINOMIAL.test(a)) return { common: a, latin: b };
   }
   const sciFromIds = ids.find(i => i?.scientificName)?.scientificName as string | undefined;
+  if (labels[1] && BINOMIAL.test(first) && !LATIN_ENDING.test(first) && BINOMIAL.test(labels[1]) && LATIN_ENDING.test(labels[1])) return { common: first, latin: labels[1] };
   if (first && BINOMIAL.test(first)) {
     const match = ids.find(i => i?.commonName && String(i.scientificName || '').trim().toLowerCase() === first.toLowerCase());
     if (match?.commonName && match.commonName.trim().toLowerCase() !== first.toLowerCase()) return { common: match.commonName.trim(), latin: first };

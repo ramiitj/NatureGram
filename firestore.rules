@@ -177,6 +177,15 @@ service cloud.firestore {
               && incoming().stats.get('species', 0) == 0
               && incoming().stats.get('sightings', 0) == 0);
       }
+      // One username, one explorer: a changed name must be the one the server reserved for them
+      // (server/usernames.js). Adding the missing search key to an unchanged name stays allowed.
+      function usernameOk(uid) {
+        return !changedKeys().hasAny(['username', 'usernameLower'])
+          || (incoming().get('usernameLower', '') == incoming().username.lower()
+              && (!('username' in changedKeys())
+                  || (exists(/databases/$(database)/documents/usernames/$(incoming().username.lower()))
+                      && get(/databases/$(database)/documents/usernames/$(incoming().username.lower())).data.uid == uid)));
+      }
       allow get: if signedIn();
       allow list: if isAdmin() || (signedIn() && request.query.limit <= 50);
       allow create: if isOwner(userId)
@@ -189,7 +198,7 @@ service cloud.firestore {
         || (isOwner(userId)
             && !changedKeys().hasAny(['uid', 'admin', 'role', 'verified', 'joinedAt', 'followersCount', 'stats'])
             && (!('followingCount' in changedKeys()) || stepOne('followingCount'))
-            && ageOk() && ageBandUpdateOk(userId) && notifyPrefsOk()
+            && ageOk() && ageBandUpdateOk(userId) && notifyPrefsOk() && usernameOk(userId)
             && optStr('username', 40) && optStr('usernameLower', 40) && optStr('bio', 300) && optStr('avatarUrl', 2048) && optStr('displayName', 60))
         // Followers counter: only moves with the caller's own follower doc (batched write)
         || (isMember() && !isOwner(userId)

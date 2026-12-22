@@ -15,6 +15,7 @@ import { getFlags, getSettings, saveSection, listHistory, validNetworkEntry, DEF
 import { audit, refreshSuspended, storeHealth, today } from './ledger.js';
 import { AI_POLICY_VERSION } from './aiGovernance.js';
 import { thumbnailOf } from './publish.js';
+import { teenPolicy, profileWithBand } from './guardian.js';
 import { searchTokensFor, sameTokens } from './searchTokens.js';
 import { exportable, namesOf, occurrenceRow, csvHeader, csvLine, metaXml, emlXml, zip } from './dwc.js';
 
@@ -222,6 +223,11 @@ export function mountAdmin(app, deps) {
       res.status(e.status || 400).json({ error: msg });
     }
   };
+  /** Under 18 without a parent's yes (never given, or withdrawn since): an admin's OK can't make a sighting public. */
+  const mustStayPrivate = async (uid) => {
+    const p = teenPolicy(uid ? await profileWithBand(db(), uid) : null);
+    return p.teen && !p.approved;
+  };
   const page = async (name, req, orderField) => {
     const n = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
     let query = db().collection(name).orderBy(orderField, 'desc');
@@ -370,7 +376,7 @@ export function mountAdmin(app, deps) {
       return res.json({ ok: true });
     }
     if (action === 'approve') {
-      const toFeed = qsnap.exists ? qsnap.get('requestedFeed') === true : false;
+      const toFeed = qsnap.exists && qsnap.get('requestedFeed') === true && !(await mustStayPrivate(post.userId));
       batch.update(ref, { moderation: { status: 'clear', reviewedBy: req.admin.uid, at: FieldValue.serverTimestamp() }, isPublic: toFeed });
       if (toFeed) batch.set(d.doc(`feed_thumbnails/${id}`), thumbnailOf(id, { ...post, isPublic: true }));
     } else {
@@ -400,6 +406,7 @@ export function mountAdmin(app, deps) {
     const d = db(); const ref = d.doc(`ecosystem_feed/${id}`); const snap = await ref.get();
     if (!snap.exists) throw Object.assign(new Error('Post not found'), { status: 404 });
     const post = snap.data(); const batch = d.batch();
+    if (action === 'restore' && await mustStayPrivate(post.userId)) throw new Error('This explorer is under 18 and has no parent\'s OK right now, so their sightings stay private.');
     if (action === 'hide') { batch.update(ref, { reportStatus: 'hidden', isPublic: false }); batch.delete(d.doc(`feed_thumbnails/${id}`)); }
     if (action === 'restore') { batch.update(ref, { reportStatus: 'safe', isPublic: true, moderation: { status: 'clear', reviewedBy: req.admin.uid, at: FieldValue.serverTimestamp() } }); batch.set(d.doc(`feed_thumbnails/${id}`), thumbnailOf(id, { ...post, isPublic: true })); }
     if (action === 'dismiss') batch.update(ref, { reportStatus: 'safe', reports: FieldValue.delete() });

@@ -1,6 +1,9 @@
+import { releasePush } from './push';
 import { apiUrl } from './apiOrigin';
 import { appCheckHeaders } from './appCheck';
-import { searchTokensFor, queryTokens, sameTokens } from './searchTokens';
+import { searchTokensFor, queryTokens, sameTokens, wordsOf } from './searchTokens';
+import { closeness } from './fuzzy';
+import { putFile, UploadStopped } from './uploads';
 
 import {
   collection,
@@ -30,7 +33,6 @@ import {
 } from "firebase/firestore";
 import {
   ref,
-  uploadBytes,
   getDownloadURL,
   listAll,
   deleteObject,
@@ -169,6 +171,18 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   // Removed throw new Error to prevent React app crashes on silent background failures
 }
 
+
+/** Links to a private draft file (drafts/{uid}/…) */
+const DRAFT_URL = /\/o\/drafts(%2F|\/)/i;
+
+/** Stops a request after `ms`, or when `signal` does. */
+const timeLimit = (ms: number, signal?: AbortSignal): AbortSignal => {
+  const c = new AbortController();
+  const t = window.setTimeout(() => c.abort(), ms);
+  signal?.addEventListener('abort', () => { window.clearTimeout(t); c.abort(); });
+  if (signal?.aborted) c.abort();
+  return c.signal;
+};
 
 export const getCorsProxyUrl = (url: string) => {
   if (!url) return url;
@@ -406,10 +420,10 @@ export const FirebaseService = {
         // A guest upgrading already has a profile: the band is added to it once
         const updates: any = { isAnonymous: false, ...(existing?.ageBand ? {} : band) };
         if (opts.ageConfirmed) { updates.ageConfirmed = true; updates.ageConfirmedAt = serverTimestamp(); }
-        if (desired) { updates.username = desired; updates.usernameLower = desired.toLowerCase(); }
         await updateDoc(doc(db, "users", cred.user.uid), updates);
-        if (desired) await updateProfile(cred.user, { displayName: desired });
-        else if (!cred.user.displayName && existing?.username) await updateProfile(cred.user, { displayName: String(existing.username).slice(0, 30) });
+        // The name was free a moment ago; if someone just took it, the natural one stays and can be changed later
+        const named = desired ? await FirebaseService.claimUsername(desired).then(() => true).catch(() => false) : false;
+        if (!named && !cred.user.displayName && existing?.username) await updateProfile(cred.user, { displayName: String(existing.username).slice(0, 30) });
         FirebaseService.sendVerificationEmail().catch(() => {});
     } catch (err) {
         console.warn("Profile setup after registration failed:", err);
@@ -437,6 +451,7 @@ export const FirebaseService = {
   },
 
   logout: async () => {
+    await releasePush().catch(() => {});
     return await signOut(auth);
   },
 
@@ -515,7 +530,8 @@ export const FirebaseService = {
     // keeps the session on the device and tells the explorer (nothing is written in that case).
     const persistBlob = async (b: Blob | undefined, kind: 'image' | 'video' | 'audio', fallback?: string) => {
       if (b && canUpload) {
-        try { return await FirebaseService.uploadMedia(b, userId, kind, `drafts/${userId}`); } catch (e) {
+        try { return await FirebaseService.uploadMedia(b, userId, kind, 'drafts'); } catch (e) {
+          if (e instanceof UploadStopped && e.reason === 'cancelled') throw e;
           console.warn('Draft media upload failed', e);
           throw Object.assign(new Error('upload-failed'), { code: 'upload-failed', kind, cause: e });
         }
@@ -552,6 +568,16 @@ export const FirebaseService = {
         associatedImages: cleanImg,
         aiProposedLabels: s.aiProposedLabels || null,
         aiConfidence: s.aiConfidence || null,
+        // What the guide said, so a reopened draft still knows whose words are whose
+        aiProposedBehavior: s.aiProposedBehavior || null,
+        aiIdentifications: (s.aiIdentifications || []).map(i => ({ commonName: i.commonName || '', scientificName: i.scientificName || '', rank: i.rank || '', confidence: i.confidence || '', evidence: i.evidence || '' })),
+        aiFlags: s.aiFlags ? JSON.parse(JSON.stringify(s.aiFlags)) : null,
+        needsExpertReview: !!s.needsExpertReview,
+        aiSafetyNote: s.aiSafetyNote || null,
+        aiModel: s.aiModel || null,
+        aiPromptVersion: s.aiPromptVersion || null,
+        aiResultId: s.aiResultId || null,
+        takenAtMs: (s as any).takenAtMs || null,
         showLocation: (s as any).showLocation ?? null,
         rawLocation: s.rawLocation || null,
       };
@@ -656,6 +682,24 @@ export const FirebaseService = {
     }
   },
 
+  /**
+   * A reopened draft has only links to its private draft files. Fetch the files, so review, the guide
+   * and sharing work as they did before it was saved.
+   */
+  hydrateSnapshot: async (s: Snapshot): Promise<Snapshot> => {
+    const bring = async (have: Blob | undefined, url: string | undefined): Promise<Blob | undefined> => {
+      if (have || !url || !DRAFT_URL.test(url)) return have;
+      const res = await fetch(getCorsProxyUrl(url));
+      if (!res.ok) throw new Error(`draft media ${res.status}`);
+      return res.blob();
+    };
+    const [blob, videoBlob, audioBlob, associatedImages] = await Promise.all([
+      bring(s.blob, s.url), bring(s.videoBlob, s.videoUrl), bring(s.audioBlob, s.audioUrl),
+      s.associatedImages ? Promise.all(s.associatedImages.map(async i => ({ ...i, blob: await bring(i.blob, i.url) }))) : undefined,
+    ]);
+    return { ...s, blob, videoBlob, audioBlob, associatedImages };
+  },
+
   uploadMedia: async (data: Blob | string, userId: string, type: 'image' | 'video' | 'audio', folderOverride?: string): Promise<string> => {
     let blob: Blob;
     if (typeof data === 'string') {
@@ -677,7 +721,7 @@ export const FirebaseService = {
     const filename = `${folder}/${userId}/${Date.now()}_${crypto.randomUUID()}.${ext}`;
     const storageRef = ref(storage, filename);
     // Immutable, CDN-cacheable media (file names are unique per upload)
-    await uploadBytes(storageRef, blob, { contentType: mime, cacheControl: 'public, max-age=31536000, immutable' });
+    await putFile(storageRef, blob, { contentType: mime, cacheControl: 'public, max-age=31536000, immutable' });
     return await getDownloadURL(storageRef);
   },
 
@@ -687,7 +731,8 @@ export const FirebaseService = {
    * every picture, and for a clip a still frame (uploaded as its thumbnail) and whether it is sound
    * only. None of that can fail or hold up the upload.
    */
-  uploadSnapshotItem: async (snapshot: Snapshot, uid: string) => {
+  uploadSnapshotItem: async (given: Snapshot, uid: string) => {
+      const snapshot = await FirebaseService.hydrateSnapshot(given);
       let imageUrl: string | null = null;
       let thumbnailUrl: string | null = null;
       let originalImageUrl: string | null = null;
@@ -739,7 +784,10 @@ export const FirebaseService = {
       const videoUrl = videoUpload ? await videoUpload : (snapshot.videoUrl && snapshot.videoUrl.startsWith('https://') ? snapshot.videoUrl : null);
       const audioUrl = snapshot.audioBlob ? await FirebaseService.uploadMedia(snapshot.audioBlob, uid, 'audio') : (snapshot.audioUrl && snapshot.audioUrl.startsWith('https://') ? snapshot.audioUrl : null);
       const associatedImageUrls: string[] = snapshot.associatedImages?.length
-          ? await Promise.all(snapshot.associatedImages.map(img => FirebaseService.uploadMedia(img.blob || img.url!, uid, 'image')))
+          ? await Promise.all(snapshot.associatedImages.map((img, i) =>
+              // A combined picture sighting lists its main picture first: it is up already
+              i === 0 && snapshot.type === 'image' && (originalImageUrl || imageUrl) ? (originalImageUrl || imageUrl)!
+                : FirebaseService.uploadMedia(img.blob || img.url!, uid, 'image')))
           : [];
       return {
         imageUrl,
@@ -799,7 +847,7 @@ export const FirebaseService = {
       userId: string,
       flags: { feed: boolean, journal: boolean },
       tags: string[],
-      extra: { caption?: string, title?: string, description?: string, behavior?: string, requestReview?: boolean, reviewNote?: string } = {}
+      extra: { caption?: string, title?: string, description?: string, behavior?: string, requestReview?: boolean, reviewNote?: string, shareKey?: string, signal?: AbortSignal } = {}
   ) => {
       const effectiveUserId = userId || auth.currentUser?.uid;
       if (!effectiveUserId) throw new Error("No user found.");
@@ -820,7 +868,10 @@ export const FirebaseService = {
           title: extra.title, description: extra.description, behavior: extra.behavior,
           rawLocations: snapshots.map(s => s.rawLocation || null),
           requestReview: !!extra.requestReview, reviewNote: extra.reviewNote,
+          // The same key on a retry: the server answers with the first share instead of making a second
+          shareKey: extra.shareKey,
         }),
+        signal: timeLimit(120_000, extra.signal),
       });
       const out: any = await res.json().catch(() => ({ ok: false, message: 'Could not share right now. Please try again.' }));
       if (!res.ok || !out.ok) throw new PublishError(out.message || 'Could not share right now. Please try again.', out.code || 'unavailable', out);
@@ -1436,6 +1487,25 @@ export const FirebaseService = {
     return withoutMuted(posts, muted).sort((a, b) => toMs(b.timestamp) - toMs(a.timestamp)).slice(0, max);
   },
 
+  /**
+   * When nothing matches as typed: public sightings whose names, places or tags are spelled nearly
+   * the same, closest first ("cocal" finds "coucal").
+   */
+  searchClose: async (term: string, max = 24): Promise<CommunityPost[]> => {
+    const typed = Array.from(new Set(wordsOf(term.replace(/^[#@]/, ''))));
+    if (!typed.some(w => w.length >= 4)) return [];
+    // Most slips come after the first two letters; recent sightings cover the rest
+    const starts = Array.from(new Set(typed.filter(w => w.length >= 4).map(w => w.slice(0, 2)))).slice(0, 3);
+    const lists = await Promise.all([FirebaseService.getRecentPublic(150), ...starts.map(s => FirebaseService.searchPosts(s, 120))].map(p => p.catch(() => [] as CommunityPost[])));
+    const seen = new Map<string, { p: CommunityPost; far: number }>();
+    for (const p of lists.flat()) {
+      if (seen.has(p.id)) continue;
+      const far = closeness(typed, [...(p.labels || []), ...(p.tags || []), p.showLocation === false ? '' : p.locationArea, p.title]);
+      if (far !== null) seen.set(p.id, { p, far });
+    }
+    return [...seen.values()].sort((a, b) => a.far - b.far).slice(0, max).map(x => x.p);
+  },
+
   // ------------------------------------------------------------------ explore
   /** Recent public sightings (for Explore's places, kinds of life and challenge sections). */
   getRecentPublic: async (max = 60): Promise<CommunityPost[]> => {
@@ -1757,20 +1827,44 @@ export const FirebaseService = {
   },
 
   // ------------------------------------------------------------------ profile
+  /** Is this username free? null when that can't be checked just now. */
+  usernameFree: async (name: string): Promise<{ free: boolean; message?: string } | null> => {
+    try {
+      const res = await fetch(apiUrl(`/api/username?name=${encodeURIComponent(name.trim())}`), { signal: timeLimit(8000) });
+      const out: any = await res.json();
+      return res.ok && out.ok ? { free: !!out.free, message: out.message } : null;
+    } catch { return null; }
+  },
+  /** Takes a username for the signed-in explorer (the server makes sure nobody else has it). */
+  claimUsername: async (name: string): Promise<void> => {
+    const me = auth.currentUser;
+    if (!me) throw new Error('Not signed in');
+    // A new account's token must say it is no longer a guest
+    const res = await fetch(apiUrl('/api/username'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await me.getIdToken(true)}` },
+      body: JSON.stringify({ name }),
+    });
+    const out: any = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) throw Object.assign(new Error(out.message || "Usernames can't be changed just now. Please try again."), { name: 'UsernameError', code: out.code });
+    await updateProfile(me, { displayName: name }).catch(() => {});
+  },
+
   updateMyProfile: async (updates: { username?: string; bio?: string; displayName?: string }) => {
     const me = auth.currentUser;
     if (!me) throw new Error("Not signed in");
     const clean: any = {};
     if (updates.username !== undefined) {
       const u = updates.username.trim().replace(/[^a-zA-Z0-9_.]/g, '').slice(0, 30);
-      if (u.length < 3) throw new Error("Usernames need at least 3 letters or numbers.");
-      clean.username = u;
-      clean.usernameLower = u.toLowerCase();
+      const now = (await FirebaseService.getUserProfile(me.uid).catch(() => null))?.username;
+      if (updates.username.trim() !== now) {
+        if (u.length < 3) throw Object.assign(new Error("Usernames need at least 3 letters or numbers."), { name: 'UsernameError' });
+        // First, so nothing is half saved when the name is taken
+        await FirebaseService.claimUsername(u);
+      }
     }
     if (updates.bio !== undefined) clean.bio = updates.bio.trim().slice(0, 300);
     if (updates.displayName !== undefined) clean.displayName = updates.displayName.trim().slice(0, 60);
-    await updateDoc(doc(db, "users", me.uid), clean);
-    if (clean.username) await updateProfile(me, { displayName: clean.username }).catch(() => {});
+    if (Object.keys(clean).length) await updateDoc(doc(db, "users", me.uid), clean);
   },
 
   uploadAvatar: async (file: Blob): Promise<string> => {
@@ -1778,7 +1872,7 @@ export const FirebaseService = {
     if (!me) throw new Error("Not signed in");
     const square = await reencodeImage(file, 512, 'image/jpeg', 0.88);
     const r = ref(storage, `avatars/${me.uid}/avatar_${Date.now()}.jpg`);
-    await uploadBytes(r, square, { contentType: 'image/jpeg' });
+    await putFile(r, square, { contentType: 'image/jpeg' });
     const url = await getDownloadURL(r);
     await updateDoc(doc(db, "users", me.uid), { avatarUrl: url });
     await updateProfile(me, { photoURL: url }).catch(() => {});
@@ -1968,7 +2062,7 @@ export const FirebaseService = {
             if (res && res.ok) {
                const blob = await res.blob();
                const storageRef = ref(storage, `themes/${id}.jpg`);
-               await uploadBytes(storageRef, blob, { contentType: blob.type || 'image/jpeg' });
+               await putFile(storageRef, blob, { contentType: blob.type || 'image/jpeg' });
                firebaseUrl = await getDownloadURL(storageRef);
             } else {
                console.warn(`Could not fetch image for theme ${id}, seeding metadata only.`);
@@ -2035,6 +2129,18 @@ export const FirebaseService = {
       });
       const out: any = await res.json().catch(() => ({}));
       if (!res.ok || !out.ok) throw new PublishError(out.message || 'Could not change visibility.', out.code || 'unavailable', out);
+  },
+
+  /** Changes a shared sighting's name, scientific name or note. The server checks the words and returns what changed. */
+  updateWords: async (postId: string, words: { item?: number; name?: string; latin?: string; caption?: string }): Promise<Partial<CommunityPost>> => {
+      const token = await auth.currentUser?.getIdToken();
+      const res = await fetch(apiUrl(`/api/posts/${encodeURIComponent(postId)}/words`), {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token || ''}`, ...(await appCheckHeaders()) },
+        body: JSON.stringify(words),
+      });
+      const out: any = await res.json().catch(() => ({}));
+      if (!res.ok || !out.ok) throw new PublishError(out.message || 'Could not save your words just now. Please try again.', out.code || 'unavailable', out);
+      return out.updates || {};
   },
 
   updatePost: async (postId: string, updates: Partial<CommunityPost>) => {

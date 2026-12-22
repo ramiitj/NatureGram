@@ -46,6 +46,8 @@ export function constraintsFor(settings, clientSetup = {}) {
   const g = governed.generationConfig || {};
   const config = { systemInstruction: governed.systemInstruction, safetySettings: SAFETY_SETTINGS };
   if (governed.tools) config.tools = governed.tools;
+  config.inputAudioTranscription = {};
+  config.outputAudioTranscription = {};
   if (g.responseModalities || g.response_modalities) config.responseModalities = g.responseModalities || g.response_modalities;
   if (g.speechConfig || g.speech_config) config.speechConfig = g.speechConfig || g.speech_config;
   if (typeof g.temperature === 'number') config.temperature = g.temperature;

@@ -1143,7 +1143,7 @@ const App: React.FC = () => {
                   summary={sessionSummary}
                   userMode={userMode}
                   onClose={() => { clearSession(); setResumedDraftId(null); setCurrentView(AppView.COMMUNITY); }}
-                  onViewFeed={() => { clearSession(); setCurrentView(AppView.COMMUNITY); }}
+                  onViewFeed={(shared: boolean) => { clearSession(); setCurrentView(shared ? AppView.COMMUNITY : AppView.JOURNAL); }}
                   onCaptureMore={() => { clearSession(); openLens(); }}
                   onPublished={handlePublished}
                   onSaveDraft={handleSaveDraft}
@@ -1245,7 +1245,7 @@ const App: React.FC = () => {
         />
       )}
       {offline && currentView !== AppView.LANDING && (
-        <p role="status" className="fixed top-[calc(env(safe-area-inset-top)+0.5rem)] left-1/2 -translate-x-1/2 z-[95] ng-toast text-sm px-4 py-2">You're offline. Sightings you've already seen still open; new ones will load when you're back.</p>
+        <p role="status" className="fixed top-[calc(env(safe-area-inset-top)+4.5rem)] inset-x-6 mx-auto w-fit max-w-sm z-[95] ng-toast text-sm px-4 py-2 text-center pointer-events-none">You're offline. Sightings you've already seen still open; new ones will load when you're back.</p>
       )}
 
       {showNav && (
