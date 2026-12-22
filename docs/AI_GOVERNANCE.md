@@ -36,16 +36,16 @@ NatureGram's purpose is to help people **notice, understand and care for** the l
 | Control | Detail |
 |---|---|
 | Endpoint allowlist | Only `generateContent`, `streamGenerateContent`, `countTokens` and Live `BidiGenerateContent`. No Files API, tuned models or caches. |
-| Task aliases → models | Clients request `ng-identify` or `ng-synthesize`. The server maps them via `MODEL_IDENTIFY` / `MODEL_SYNTHESIZE`. Models can be changed or rolled back without a client release. |
+| Task aliases → models | Clients request `ng-identify`, `ng-describe` or `ng-synthesize`. The server picks the model from the admin's settings: `gemini-helium` for everything except talks, `models/gemini-4-live` for talks, with `gemini-4-hydrogen` and `models/gemini-live-1` as backups. Models that are closing or rising in price are refused (`retiredModel`). |
 | Live model pinning | The Live setup frame is rewritten so only allowlisted models run (`LIVE_MODEL`, `LIVE_ALLOWED_MODELS`). |
 | Platform policy | `PLATFORM_POLICY` (v`AI_POLICY_VERSION`) is appended to **every** system instruction. It covers accuracy and abstention, safety (edibility, venom), wildlife ethics, privacy (no people, no locations), scope, and prompt-injection resistance. The admin prompt cannot override it. |
 | Safety settings | Harassment, hate, sexual and dangerous content are blocked at medium and above on every request. |
-| Quotas | Per-user daily AI calls and live minutes (stricter for guests), a per-minute rate, concurrent live session caps, a session length cap, and body size caps. |
+| Allowance | Per account per month, across devices: 3 talks of 2 minutes, 12 namings, 4 shares; guests get 3 namings. Behind the counts is a rupee stop (₹42 a person before tax) and a ceiling for everyone, both worked out from Google's own token counts (`server/monthly.js`, `server/aiCost.js`). Fails closed. Also a per-minute rate, concurrent session caps and body size caps. |
 | Telemetry | Every call logs uid, task, model, status, latency, prompt and output tokens, finish reason and block reason. No content is logged. |
 
 ### Identification contract (`services/genAiService.ts`, prompt `identify-2026.11-1`)
 - Structured output: `identifications[]` (common name, scientific name, **rank**, **confidence**, **evidence**), overall confidence, ecology narrative, hashtags, **safety flags** (`fungi`, `dangerous`, `sensitiveSpecies`, `peopleVisible`, `isNatureSubject`), `needsExpertReview`, `safetyNote`.
-- Temperature 0.2, retries with backoff for transient errors, 90 s timeout, size pre-check.
+- Thinking level per task (Admin → AI governance → Models), retries with backoff for transient errors only, 90 s timeout, size pre-check. The same file asked about again is answered from the first answer and uses no naming.
 - **No fabrication:** failures throw. The UI leaves the label empty and asks the explorer to identify it.
 - **No location inference:** location comes only from the device and is never echoed as fact.
 - Results store `aiModel`, `aiPromptVersion` and `aiPolicyVersion` for audit.
@@ -59,7 +59,7 @@ NatureGram's purpose is to help people **notice, understand and care for** the l
 
 ### Teen protections (policy `2026.11-3`)
 - Explorers aged 13 to 17 join only with a parent's verifiable consent (see `docs/OPERATIONS.md`, Teen mode). India's DPDP Act 2023 forbids tracking, behavioural monitoring and targeted advertising for them; NatureGram does none of these for anyone under 18.
-- The platform policy now always ends with a fixed rule (`PERSONAL_DETAILS_RULE` in `server/aiGovernance.js`, applied to identify, describe, curate, synthesize, moderation and the live guide, for every explorer): the guide never asks for a name, age, birthday, school, address, phone, email, social media, exact location or photos of people; if offered, it doesn't repeat, store or build on them, and it doesn't try to work out who or how old someone is. The admin's own policy text cannot remove it.
+- The platform policy now always ends with a fixed rule (`PERSONAL_DETAILS_RULE` in `server/aiGovernance.js`, applied to identify, describe, synthesize, moderation and the live guide, for every explorer): the guide never asks for a name, age, birthday, school, address, phone, email, social media, exact location or photos of people; if offered, it doesn't repeat, store or build on them, and it doesn't try to work out who or how old someone is. The admin's own policy text cannot remove it.
 - A teen's sightings never carry a place in public copies, whatever the guide suggests, and teen accounts send no product analytics, so AI usage for them isn't profiled.
 
 ### Product safeguards
@@ -88,20 +88,19 @@ Every sighting is checked once, on the server, before it can reach the feed. Not
 | People, faces, number plates, screens, no nature subject | The governed image check (`settings.models.moderate`, same policy and safety settings as every call) | Explorer is asked to crop or retake, or can request a review (unchanged) |
 | Unsafe imagery | Same call: the schema's `unsafe` field (gore, nudity, hate symbols, cruelty to animals), **and** any safety block from the model (`promptFeedback.blockReason`, finish reason `SAFETY`, `PROHIBITED_CONTENT`, `IMAGE_SAFETY`…) counts as a flag | `pending`, reason `unsafe` |
 
-- **One check per sighting.** The image check runs once at publish (up to four pictures) and again only if the explorer later changes the picture. Results are stored as `moderation.imageChecked`.
+- **One check per shared sighting.** The image check looks at every picture (up to four) in one request, when the sighting is shared. An "Only me" save is not checked until it is shared. It runs again only if the explorer later changes the picture. Results are stored as `moderation.imageChecked`.
 - **Fail-open.** If the image check itself fails (model error, timeout), the sighting is published normally, marked `moderation.unchecked: true`, logged, and queued as *Published while the image check was down* so the admin can look afterwards. `MODERATION_FAIL_OPEN=false` restores the previous behaviour (hold until reviewed).
 - **Field notes (comments)** are written by the app directly, so the `moderateComment` Cloud Function runs the same word and spam checks on each new note. A flagged note gets `hidden: true` (the app shows it only to its author) and is queued; nothing is deleted.
 - **Review queue** (Admin → Review → Moderation queue): kinds *safety*, *privacy*, *unchecked* and *field note*, each with approve or hide. Every decision is in the audit log.
 
 ### App Check (`server/appCheck.js`, `services/appCheck.ts`)
-- The web app initialises Firebase App Check with reCAPTCHA Enterprise (or v3) **only when `VITE_APPCHECK_SITE_KEY` is set**, and sends `X-Firebase-AppCheck` on the AI proxy, publishing, visibility and live-token calls. For the live websocket the token travels as a path segment (`/api-proxy/ac/<token>/…`), which the server strips before anything reaches Gemini.
+- The web app initialises Firebase App Check with reCAPTCHA Enterprise (or v3) **only when `VITE_APPCHECK_SITE_KEY` is set**, and sends `X-Firebase-AppCheck` on the AI proxy, publishing and visibility calls. For the live websocket the token travels as a path segment (`/api-proxy/ac/<token>/…`), which the server strips before anything reaches Gemini.
 - The server verifies the token on those routes. With `APPCHECK_ENFORCE=true` a missing or invalid token is refused (401); otherwise the request goes ahead and the outcome is counted and logged (`appcheck` log lines; counts under Admin → Audit & security). Use monitoring mode to confirm coverage before enforcing.
 - Native apps have no App Check provider yet; enforcing would cut them off. See `docs/OPERATIONS.md`.
 
-### Live sessions: shared limits, and optional direct connection
+### Live sessions
 - **Shared concurrency.** Each live session holds a lease in `live_leases` (heartbeat every 30 s, ignored after 90 s without one, deleted at the end). The per-explorer cap (`QUOTA_MAX_CONCURRENT_LIVE`) and an optional all-explorers cap (`LIVE_GLOBAL_MAX_CONCURRENT`) are therefore enforced across every server instance. If the shared store refuses (for example the server's service account lacks Firestore access), each instance falls back to its own in-memory count; live keeps working.
-- **Direct mode (`LIVE_DIRECT_TOKENS=true`, off by default).** The app asks `/api/live/token` for a Gemini ephemeral token instead of streaming through the server. The token is minted only after the same checks as the proxy (switches, suspension, blocked networks, spending ceiling, per-minute rate, today's live minutes, per-network hourly cap, shared lease). It works once (`uses: 1`), must open a session within a minute, and expires at the session-length cap or when today's minutes run out. `liveConnectConstraints` lock the model to the admin's live model and the config to exactly what the proxy writes into the setup frame (admin live prompt, the app's session context as quoted DATA, the platform policy, NatureGram's own camera tools, generation settings) **plus** the safety settings; `lockAdditionalFields: []` locks every field that is set. If minting or connecting fails, the app falls back to the proxy automatically.
-- **What changes in direct mode.** The server no longer sees the stream, so it cannot refuse a second setup frame, unknown message types or idle sessions mid-way; the token's constraints and lifetime take their place, and Gemini enforces them. Telemetry has the mint (`ai_log` task `live-token`) and the session length (task `live`, flag `direct`), never content. Live minutes are charged from the app's end report, never less than its last heartbeat and never more than the token's lifetime; if no report arrives the full lifetime is charged. Server bandwidth and CPU for live drop to almost nothing; Gemini token cost is unchanged.
+- **The end of a talk** (`server/liveTalk.js`). The clock starts at the guide's first message. At 15 seconds left the guide is asked to finish its thought; at two minutes the server closes the talk and the quiet Lens carries on. A talk counts only after 20 seconds with the guide, and one that drops can be picked up within a minute. Old turns are trimmed so a talk stays cheap, and near its rupee share fewer pictures are sent.
 
 ---
 

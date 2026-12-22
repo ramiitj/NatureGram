@@ -250,7 +250,6 @@ export interface FeedThumbnail {
   caption?: string | null;
   userAvatar?: string | null;
   ethologicalDescriptors?: EthologicalDescriptors | null;
-  curatorNote?: string;
   /** Blur-up preview: a ~16 px WebP/JPEG data URL (under 1000 chars), shown blurred until the picture loads */
   lqip?: string | null;
   /** Main colour of the picture (#rrggbb), painted behind the tile */

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Glyph from './Glyph';
 import { track } from '../services/analytics.ts';
+import { useMyMonth, allowanceSentence, rememberToldMonth } from '../services/monthly.ts';
 
 /**
  * A three-step welcome (Moments, the Lens, Journal), skippable at every step.
@@ -62,6 +63,9 @@ const FirstRunTour: React.FC<FirstRunTourProps> = ({ onClose }) => {
   const nextRef = useRef<HTMLButtonElement>(null);
   const scrolledFor = useRef<string>('');
   const closed = useRef(false);
+  // The month's allowance is said once, on the Lens step
+  const { month } = useMyMonth();
+  const allowance = allowanceSentence(month);
   const reduced = useRef(prefersReducedMotion());
 
   // Let the feed settle. Every step always shows; a step whose element is off screen
@@ -91,6 +95,7 @@ const FirstRunTour: React.FC<FirstRunTourProps> = ({ onClose }) => {
 
   useEffect(() => {
     if (step) track('tour_step', { step: step.id, index });
+    if (step?.id === 'lens' && allowance && !month?.guest) rememberToldMonth();
   }, [step, index]);
 
   // Measure the spotlighted element; recompute on resize, scroll and while things settle
@@ -137,7 +142,7 @@ const FirstRunTour: React.FC<FirstRunTourProps> = ({ onClose }) => {
     const below = H - (rect.top + rect.height + PAD);
     const top = below >= h + 28 ? rect.top + rect.height + PAD + 14 : rect.top - PAD - 14 - h;
     setCardPos({ left: clampX(rect.left + rect.width / 2 - w / 2), top: clampY(top) });
-  }, [rect, index, vw, steps]);
+  }, [rect, index, vw, steps, allowance]);
 
   // Keyboard: Esc skips, arrows move, Tab stays inside the card
   useEffect(() => {
@@ -202,7 +207,8 @@ const FirstRunTour: React.FC<FirstRunTourProps> = ({ onClose }) => {
           <Glyph name={step.id === 'moments' ? 'firefly' : step.id === 'lens' ? 'lens' : 'rings'} size={24} className="text-stone-500" />
           <h2 id="first-tour-title" className="pr-14 ng-subtitle mt-3">{step.title}</h2>
           <p id="first-tour-body" className="ng-small text-[15px] text-stone-700 mt-2">{step.body}</p>
-          <p className="sr-only" aria-live="polite" aria-atomic="true">{`Step ${index + 1} of ${total}. ${step.title}. ${step.body}`}</p>
+          {step.id === 'lens' && allowance && <p className="ng-small text-stone-600 mt-3 pt-3 border-t border-stone-200/80">{allowance}</p>}
+          <p className="sr-only" aria-live="polite" aria-atomic="true">{`Step ${index + 1} of ${total}. ${step.title}. ${step.body}${step.id === 'lens' && allowance ? ` ${allowance}` : ''}`}</p>
 
           <div className="flex justify-between items-center mt-6 gap-2">
             <div className="flex items-center gap-1.5">

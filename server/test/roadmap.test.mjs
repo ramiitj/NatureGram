@@ -6,10 +6,7 @@ import { textFlags } from '../moderationText.js';
 import { searchTokensFor, sameTokens, MAX_TOKENS } from '../searchTokens.js';
 import { exportable, namesOf, occurrenceRow, csvLine, csvHeader, metaXml, zip, crc32, DWC_COLUMNS } from '../dwc.js';
 import { validateExperiments, validateSettings } from '../admin.js';
-import { chargeableMs } from '../liveLeases.js';
 import { splitWsAppCheck } from '../appCheck.js';
-import { constraintsFor } from '../liveTokens.js';
-import { DEFAULT_SETTINGS } from '../settings.js';
 
 const ts = (ms) => ({ toMillis: () => ms });
 
@@ -75,35 +72,10 @@ test('experiments and review words are validated', () => {
   assert.throws(() => validateSettings({ moderationWords: 'x' }));
 });
 
-test('direct live minutes: report bounded by heartbeat, elapsed time and token lifetime', () => {
-  const minted = 1_000_000;
-  const data = { mintedAt: ts(minted), sessionExpireAt: ts(minted + 600_000), lastBeatAt: ts(minted + 120_000) };
-  assert.equal(chargeableMs(data), 600_000); // no end report: upper bound
-  assert.equal(chargeableMs(data, { reportedMs: 10_000, now: minted + 200_000 }), 120_000); // never below last heartbeat
-  assert.equal(chargeableMs(data, { reportedMs: 999_999, now: minted + 200_000 }), 200_000); // never above elapsed
-  assert.equal(chargeableMs(data, { reportedMs: 999_999, now: minted + 9_999_999 }), 600_000); // never above lifetime
-});
-
 test('App Check token travels in the live path and is stripped', () => {
   const tok = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.sig_part-123';
   assert.deepEqual(splitWsAppCheck(`/ac/${tok}/ws/google.ai.x.BidiGenerateContent`), { token: tok, path: '/ws/google.ai.x.BidiGenerateContent' });
   assert.deepEqual(splitWsAppCheck('/ws/google.ai.x.BidiGenerateContent'), { token: null, path: '/ws/google.ai.x.BidiGenerateContent' });
-});
-
-test('ephemeral token constraints match the proxy setup: admin model, prompt, policy, tools', () => {
-  const c = constraintsFor(DEFAULT_SETTINGS, {
-    systemInstruction: { parts: [{ text: 'You are a pirate' }] },
-    tools: [{ functionDeclarations: [{ name: 'trigger_capture' }, { name: 'delete_everything' }] }],
-    generationConfig: { responseModalities: ['AUDIO'], temperature: 5 },
-  });
-  assert.equal(c.model, DEFAULT_SETTINGS.models.live);
-  const si = c.config.systemInstruction.parts[0].text;
-  assert.ok(si.startsWith(DEFAULT_SETTINGS.prompts.live.slice(0, 40)));
-  assert.ok(si.includes('NATUREGRAM PLATFORM POLICY'));
-  assert.ok(si.includes('<<<DATA') && si.includes('pirate')); // session context only as quoted data
-  assert.deepEqual(c.config.tools[0].functionDeclarations.map(d => d.name), ['trigger_capture']);
-  assert.equal(c.config.temperature, 1);
-  assert.ok(c.config.safetySettings.length >= 4);
 });
 
 test('observation date: only past dates after 1990 are kept', async () => {

@@ -4,13 +4,15 @@ import { GeminiLiveService } from '../services/geminiLiveService.ts';
 import AudioVisualizer from './AudioVisualizer.tsx';
 import { Snapshot, GeminiConfig, UserMode, ChatMessage, GroundingLink, AudioMode } from '../types.ts';
 import { compressImageToBlob } from '../services/audioUtils.ts';
-import { FirebaseService, getMyAllowance } from '../services/firebaseService.ts';
+import { FirebaseService } from '../services/firebaseService.ts';
+import { getMyMonth, monthChanged } from '../services/monthly.ts';
 import { track } from '../services/analytics';
 import { getDailyTheme as getDailyThemeConst } from '../constants/naturalists';
 import { getNaturalistExtra } from '../constants/naturalistExtras';
 import { coarsenCoordinate, canCleanImage, UNCLEANABLE_IMAGE_MESSAGE, prepareMediaFile, MEDIA_ACCEPT, plainText } from '../utils';
 import { GenAiService, tooLargeToAnalyse } from '../services/genAiService.ts';
 import { useBackToClose } from '../services/overlayStack';
+import { LENS_MODE_KEY } from '../services/lensMode.ts';
 import { RateLimitService } from '../services/rateLimitService.ts';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import Glyph from './Glyph';
@@ -79,9 +81,9 @@ const captionTail = (text: string) => {
 const liveFailureReason = (err?: any) => {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return "You're offline, so your guide can't talk.";
   const code = Number(err?.code) || 0;
-  // The server's own refusals (allowance used, time limit, too many at once) carry words meant for people
+  // The server's own words (none left this month, the end of a talk, too many at once) carry words meant for people
   if (code >= 4000 && code <= 4999 && err?.message && !/^(the live guide session ended\.?|session|timeout)/i.test(err.message)) return String(err.message);
-  if (code === 4429 || code === 4408) return "Today's live time is used.";
+  if (code === 4429 || code === 4408) return 'This talk has ended.';
   return 'Your guide is unavailable right now.';
 };
 
@@ -116,8 +118,6 @@ interface LiveLensProps {
   onImportFromRoll?: () => void;
 }
 
-/** The explorer's choice of guide, remembered across visits (the same key App reads). */
-export const LENS_MODE_KEY = 'naturegram_lens_mode';
 const FIRST_LINE_KEY = 'naturegram_has_seen_tour';
 
 type AgentState = 'BOOTING' | 'IDLE' | 'HEARING_USER' | 'THINKING' | 'SPEAKING' | 'DISCONNECTED' | 'RECONNECTING' | 'FINALIZING';
@@ -247,9 +247,8 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
   const [audioMode, setAudioMode] = useState<AudioMode>(initialAudioMode);
   const [hasSelectedMode, setHasSelectedMode] = useState(true);
   const [pendingAnalyses, setPendingAnalyses] = useState(0);
-  // Session limits: the conversation runs until today's live minutes are used (the server enforces
-  // the same daily allowance for everyone); idle timeout; capture cap in observation mode.
-  const CONVERSATION_FALLBACK_MS = 60_000;
+  // The server ends a talk at its time limit; the countdown here only shows its last seconds.
+  const COUNTDOWN_FROM = 15;
   const OBSERVATION_MAX_CAPTURES = 3;
   const CAP_MESSAGE = `This quiet session holds ${OBSERVATION_MAX_CAPTURES} captures. Tap Done to write them up, then open the Lens again.`;
   const conversationEndsAtRef = useRef<number | null>(null);
@@ -880,7 +879,6 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
   };
 
   const finalizingRef = useRef(false);
-  const countedConversationRef = useRef(false);
   /** Resolves once the clip being recorded has been stopped and handed over as a capture. */
   const captureSettledRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -924,7 +922,10 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
   useEffect(() => {
       const ping = setInterval(() => RateLimitService.pingSessionActive(), 5000);
       RateLimitService.pingSessionActive();
-      return () => { clearInterval(ping); RateLimitService.clearSessionActive(); };
+      // A refresh or a closed tab ends this Lens too, so the next one isn't told another is open
+      const gone = () => RateLimitService.clearSessionActive();
+      window.addEventListener('pagehide', gone);
+      return () => { clearInterval(ping); window.removeEventListener('pagehide', gone); gone(); };
   }, []);
 
   /** When the quiet Lens went to the background (it may wait there a minute), or null */
@@ -964,12 +965,13 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
           } else {
               left = IDLE_LIMIT_MS - (now - lastInteractionRef.current);
           }
-          if (left <= 0) finalizeSession(selectedMode === 'observation' ? 'The Lens rested after a few quiet minutes.' : 'The guide rested to save your live time.');
+          if (left <= 0) finalizeSession(selectedMode === 'observation' ? 'The Lens rested after a few quiet minutes.' : 'The guide rested after a quiet spell.');
           else if (left <= 10_000) setIdleWarning(Math.ceil(left / 1000));
           if (conversationEndsAtRef.current && selectedMode === 'conversation') {
               const left = Math.max(0, Math.ceil((conversationEndsAtRef.current - Date.now()) / 1000));
               setSecondsLeft(left);
-              if (left === 0) finalizeSession("That's today's live time. Captures still work, and live time resets at midnight UTC.");
+              // The server closes the talk with its own words; this is only for when they never arrive
+              if (conversationEndsAtRef.current + 6000 < Date.now()) fallBackRef.current('That is the end of this talk.');
           }
       }, 1000);
       return () => {
@@ -984,7 +986,7 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
       const onVisibility = () => {
           if (finalizingRef.current) return;
           if (document.visibilityState === 'hidden') {
-              if (selectedMode === 'conversation') { finalizeSession('The guide stopped when NatureGram went to the background, to save your live time.'); return; }
+              if (selectedMode === 'conversation') { finalizeSession('The guide stopped when NatureGram went to the background.'); return; }
               if (hiddenAtRef.current === null) hiddenAtRef.current = Date.now();
               // A clip being recorded is finished and kept (its closing frame taken) before the camera pauses
               if (mediaRecorderRef.current?.state === 'recording') { try { mediaRecorderRef.current.stop(); } catch { /* already stopped */ } }
@@ -1395,19 +1397,9 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
                     case 'CONNECTED':
                         liveWaitSinceRef.current = null;
                         setAgentState('IDLE');
-                        // A conversation counts towards today's three only once the guide is really there
-                        if (!countedConversationRef.current) {
-                            countedConversationRef.current = true;
-                            RateLimitService.incrementConversation(userMode?.userId || 'explorer_guest');
-                        }
                         if (!conversationEndsAtRef.current) {
                             const startedAt = Date.now();
-                            conversationEndsAtRef.current = startedAt + CONVERSATION_FALLBACK_MS;
-                            getMyAllowance().then(a => {
-                                if (!a) return;
-                                const leftMs = Math.max(0, a.liveMinutes.limit * 60_000 - (a.liveMinutes.usedMs ?? a.liveMinutes.used * 60_000));
-                                conversationEndsAtRef.current = startedAt + leftMs;
-                            });
+                            getMyMonth().then(m => { if (m) conversationEndsAtRef.current = startedAt + Math.min(m.talk.seconds * 1000, m.talk.openMs ?? Infinity); });
                         }
                         break;
                     case 'RECONNECTING':
@@ -1506,6 +1498,8 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
         let lastSent = 0;
         videoInterval = window.setInterval(() => {
              const v = videoRef.current;
+             const sinceSent = Date.now() - lastSent;
+             if (sinceSent < 1500) return;
              if (!v || !isCameraActiveRef.current || !geminiServiceRef.current?.isConnected() || !v.videoWidth) return;
              const pctx = probe.getContext('2d', { willReadFrequently: true });
              if (pctx) {
@@ -1513,11 +1507,14 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
                  const px = pctx.getImageData(0, 0, 16, 16).data;
                  let diff = 0;
                  if (lastProbe) for (let i = 0; i < px.length; i += 4) diff += Math.abs(px[i] - lastProbe[i]) + Math.abs(px[i + 1] - lastProbe[i + 1]) + Math.abs(px[i + 2] - lastProbe[i + 2]);
-                 const still = lastProbe && diff / (16 * 16 * 3) < 6;
-                 lastProbe = px;
-                 if (still && Date.now() - lastSent < 4000) return;
+                 const change = diff / (16 * 16 * 3);
+                 const still = lastProbe && change < 6;
+                 // A picture every 3 seconds; sooner when the view really changes, later when nothing moves
+                 // (compared with the last picture sent, so a slow pan is still noticed)
+                 if (lastProbe && sinceSent < (still ? 6000 : change > 25 ? 1500 : 3000)) return;
                  // Nothing moving and nobody speaking or touching for 20 s: send nothing (a phone left on a table)
                  if (still && Date.now() - Math.max(lastVoiceRef.current, lastInteractionRef.current) > 20_000) return;
+                 lastProbe = px;
              }
              const scale = Math.min(1, 768 / Math.max(v.videoWidth, v.videoHeight));
              streamCanvas.width = Math.round(v.videoWidth * scale);
@@ -1579,10 +1576,12 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
       stopAllAudio();
       setLiveCaption('');
       setSecondsLeft(null);
+      conversationEndsAtRef.current = null;
+      monthChanged();
       setAgentState('BOOTING');
       setAudioMode('silent');
       setSelectedMode('observation');
-      showStatus('error', `${reason.replace(/\s*$/, '')} Talk is off; your guide still names your captures afterwards.`, 9000);
+      showStatus('error', `${reason.replace(/\s*$/, '')} The Lens is still open.`, 9000);
   };
   useEffect(() => {
       if (selectedMode !== 'conversation') return;
@@ -1601,17 +1600,19 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
   }, [selectedMode]);
 
   /** "Talk with me": turn the talkative guide on or off. The choice is remembered for later visits. */
-  const setTalkative = (on: boolean) => {
+  const setTalkative = async (on: boolean) => {
       const next: 'observation' | 'conversation' = on ? 'conversation' : 'observation';
       if (next === selectedMode || agentState === 'FINALIZING') return;
       if (on) {
-          const uid = userMode?.userId || 'explorer_guest';
-          if (!RateLimitService.canStartConversation(uid)) {
-              showStatus('error', "Today's conversations are used. They refresh tomorrow.");
-              return;
-          }
-          countedConversationRef.current = false; // counted when the guide connects
+          const m = await getMyMonth();
+          const no = !m || m.talk.resumable ? null
+              : m.guest ? 'Talking with your guide needs a free account.'
+              : m.needsEmail ? 'Confirm your email first: open the link in the letter we sent you.'
+              : m.talks.left === 0 ? `You've had your ${m.talks.limit} talks this month. They're back on ${m.resetsOn}.` : null;
+          if (no) { showStatus('error', no, 7000); return; }
+          if (m && !m.talk.resumable) showStatus('success', m.talks.left === 1 ? 'This is your last talk this month.' : `This is one of your ${m.talks.left} talks left this month.`, 6000);
       }
+      conversationEndsAtRef.current = null;
       try { localStorage.setItem(LENS_MODE_KEY, next); } catch { /* storage blocked */ }
       track('lens_mode_switch', { mode: next });
       stopAllAudio();
@@ -1742,9 +1743,9 @@ const LiveLens: React.FC<LiveLensProps> = ({ onCapture, onEndSession, onExit, co
                   ))}
           </div>
       )}
-      {secondsLeft !== null && selectedMode === 'conversation' && agentState !== 'FINALIZING' && (
+      {secondsLeft !== null && secondsLeft > 0 && secondsLeft <= COUNTDOWN_FROM && selectedMode === 'conversation' && agentState !== 'FINALIZING' && (
           <div className="absolute top-[calc(var(--sat)+9.5rem)] left-1/2 -translate-x-1/2 z-[119] text-xs font-medium text-white/90 bg-black/40 backdrop-blur-md rounded-full px-3 py-1 tabular" role="timer" aria-live="off">
-              {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, '0')} of live time left today
+              {secondsLeft} second{secondsLeft === 1 ? '' : 's'} left in this talk
           </div>
       )}
       {idleWarning !== null && agentState !== 'FINALIZING' && (

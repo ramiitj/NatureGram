@@ -2,7 +2,7 @@
  * Admin-controlled settings: the single source of truth for every limit, switch and prompt.
  *
  * Two documents:
- *  - app_config/flags      public: switches and daily allowances the app shows to explorers.
+ *  - app_config/flags      public: switches and monthly allowances the app shows to explorers.
  *  - admin_private/settings private: prompts, policy, models, caps, budgets, blocked networks.
  *    Only the server (Admin SDK) and the admin console (through the server) read it.
  *
@@ -13,6 +13,7 @@
  */
 import { FieldValue } from 'firebase-admin/firestore';
 import { DEFAULT_PROMPTS, DEFAULT_POLICY } from './aiDefaults.js';
+import { DEFAULT_PRICES } from './aiCost.js';
 
 const CACHE_MS = 30_000;
 
@@ -24,28 +25,46 @@ export const DEFAULT_FLAGS = Object.freeze({
   lettersEnabled: true,     // letters (direct messages)
   signupsEnabled: true,     // new accounts
   allowances: Object.freeze({
-    postsPerDay: 3,
-    liveMinutesPerDay: 3,
-    identificationsPerDay: 15,
+    talksPerMonth: 3,         // conversations with the guide
+    talkSeconds: 120,         // how long each one lasts
+    namingsPerMonth: 12,      // photos, clips, sounds or combined sets the guide names
+    sharesPerMonth: 4,        // sightings shared with everyone
+    guestNamingsPerMonth: 3,  // without an account (no talks, no sharing)
     privateSavesPerDay: 200,  // "Only me" saves: a generous anti-abuse cap, separate from sharing
   }),
 });
 
+/**
+ * Models NatureGram no longer uses: closed, closing or rising in price (Gemini 1 to 3 and Argon).
+ * A name saved in the admin console or set on the server before the change is ignored.
+ */
+export const retiredModel = (name) => /^(models\/)?gemini-([123](\.|-|$)|(4-)?argon|flash|pro)/i.test(String(name || ''));
+const envModel = (...names) => names.map(n => process.env[n]).find(v => v && !retiredModel(v)) || 'gemini-helium';
+
 export const DEFAULT_SETTINGS = Object.freeze({
-  prompts: DEFAULT_PROMPTS,          // { live, identify, describe, curate, synthesize, moderate }
+  prompts: DEFAULT_PROMPTS,          // { live, identify, describe, synthesize, moderate }
   policy: DEFAULT_POLICY,
   models: Object.freeze({
-    live: 'models/gemini-2.5-flash-native-audio-latest',
-    identify: process.env.MODEL_IDENTIFY || process.env.MODEL_FAST || 'gemini-3.6-flash',
-    describe: process.env.MODEL_DESCRIBE || process.env.MODEL_FAST || 'gemini-3.6-flash',
-    curate: process.env.MODEL_CURATE || process.env.MODEL_FAST || 'gemini-3.6-flash',
-    synthesize: process.env.MODEL_SYNTHESIZE || process.env.MODEL_FAST || 'gemini-3.6-flash',
-    moderate: process.env.MODEL_MODERATE || process.env.MODEL_FAST || 'gemini-3.6-flash',
+    live: 'models/gemini-4-live',
+    identify: envModel('MODEL_IDENTIFY', 'MODEL_FAST'),
+    describe: envModel('MODEL_DESCRIBE', 'MODEL_FAST'),
+    synthesize: envModel('MODEL_SYNTHESIZE', 'MODEL_FAST'),
+    moderate: envModel('MODEL_MODERATE', 'MODEL_FAST'),
   }),
+  // Hidden thinking is billed as output. Gemini 4 thinks hard unless told otherwise.
+  thinking: Object.freeze({ identify: 'low', describe: 'low', synthesize: 'low', moderate: 'minimal' }),
+  // When to look at each model again (the console warns 60 days before)
+  reviewBy: Object.freeze({ live: '2027-06-01', identify: '2027-06-01', describe: '2027-06-01', synthesize: '2027-06-01', moderate: '2027-06-01' }),
+  prices: DEFAULT_PRICES,            // dollars per million tokens
+  rates: Object.freeze({ inrPerUsd: 92.5 }),
   caps: Object.freeze({
-    maxOutputTokens: 2048,           // per answer
-    thinkingBudget: 512,             // per answer, where the model supports it
-    otherAiCallsPerDay: 20,          // describe + curate + synthesize, per account
+    answerTokens: 1200,              // longest answer, thinking included; one cut off is asked for once more
+    otherAiCallsPerDay: 20,          // species facts and summaries, per account
+    monthlyRupees: 42,               // hard stop per account, before 18% tax
+    lowDetailRupees: 36,             // from here clips and combined sets are sent at lower detail
+    talkRupees: 7,                   // kept aside for each talk someone still has
+    everyoneMonthlyRupees: 20_000,   // all accounts together; the AI pauses above it (0 = none)
+    guestNamingsPerNetwork: 60,      // namings a month by guests on one network
     dailyTokenCeiling: 5_000_000,    // all accounts together; the AI pauses for everyone above it
     liveSessionsPerNetworkPerHour: 20,
     liveConcurrentPerNetwork: 4,
@@ -82,12 +101,25 @@ function merge(defaults, saved) {
   return out;
 }
 
-async function load(cache, path, defaults) {
+/** Saved sections as the server uses them now: names of things that no longer exist are left behind. */
+export function tidySettings(s) {
+  const out = { ...s };
+  for (const section of ['prompts', 'models', 'caps', 'thinking', 'reviewBy']) {
+    out[section] = Object.fromEntries(Object.keys(DEFAULT_SETTINGS[section]).map(k => [k, s[section]?.[k] ?? DEFAULT_SETTINGS[section][k]]));
+  }
+  for (const [k, v] of Object.entries(out.models)) if (retiredModel(v)) out.models[k] = DEFAULT_SETTINGS.models[k];
+  return out;
+}
+export function tidyFlags(f) {
+  return { ...f, allowances: Object.fromEntries(Object.keys(DEFAULT_FLAGS.allowances).map(k => [k, f.allowances?.[k] ?? DEFAULT_FLAGS.allowances[k]])) };
+}
+
+async function load(cache, path, defaults, tidy) {
   if (Date.now() - cache.at < CACHE_MS) return cache.value;
   if (!db) return cache.value;
   try {
     const snap = await db.doc(path).get();
-    cache.value = merge(defaults, snap.exists ? snap.data() : {});
+    cache.value = tidy(merge(defaults, snap.exists ? snap.data() : {}));
     cache.known = true;
   } catch {
     // keep last known values
@@ -96,8 +128,8 @@ async function load(cache, path, defaults) {
   return cache.value;
 }
 
-export const getFlags = () => load(flagsCache, 'app_config/flags', DEFAULT_FLAGS);
-export const getSettings = () => load(settingsCache, 'admin_private/settings', DEFAULT_SETTINGS);
+export const getFlags = () => load(flagsCache, 'app_config/flags', DEFAULT_FLAGS, tidyFlags);
+export const getSettings = () => load(settingsCache, 'admin_private/settings', DEFAULT_SETTINGS, tidySettings);
 
 /** Saves a change, keeps the previous version in history, and refreshes the cache at once. */
 export async function saveSection(kind, patch, actor) {

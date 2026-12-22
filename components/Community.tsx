@@ -8,7 +8,7 @@ import { isFungiPost, FungiWarning } from './AiBadge';
 import RichText from './RichText';
 import CommunityId from './CommunityId';
 import { NaturalistPersona } from '../types';
-import { rankForYou } from '../services/ranking';
+import { rankForYou, whyShown } from '../services/ranking';
 import { track } from '../services/analytics';
 import { markFirstTile, registerTile, unregisterTile, scheduleBlankCount, setFirstSource } from '../services/feedMetrics';
 import { CommunityPost, UserMode, Comment } from '../types';
@@ -703,9 +703,8 @@ const Community: React.FC<CommunityProps> = ({
     if (isMember) FirebaseService.getBlockedIds().then(setBlockedIds);
   }, [isMember]);
 
-  // Persona-based AI curation (from main): reorder the first page once per load, never per keystroke
+  // What the explorer said they stop to look at: used to order the feed and to say why
   const [userPersona, setUserPersona] = useState<NaturalistPersona | null>(null);
-  const curatedForRef = useRef<string>('');
   useEffect(() => {
     if (!isMember || !currentUserMode.userId) { setUserPersona(null); return; }
     FirebaseService.getUserProfile(currentUserMode.userId).then(p => setUserPersona(p?.naturalistPersona || null)).catch(() => {});
@@ -842,10 +841,7 @@ const Community: React.FC<CommunityProps> = ({
     const placed = new Set(order);
     const fresh = filteredAndSortedPosts.filter(p => !placed.has(p.id));
     if (fresh.length) {
-      // AI-curated picks (persona) lead the new arrivals; the rest is ranked transparently
-      const curated = fresh.filter(p => p.curatorNote);
-      const rest = fresh.filter(p => !p.curatorNote);
-      order = [...order, ...curated.map(p => p.id), ...rankForYou(rest, { followingIds, persona: userPersona, challengeTag: themeExtra.challengeTag, myUid: currentUserMode.userId }).map(p => p.id)];
+      order = [...order, ...rankForYou(fresh, { followingIds, persona: userPersona, challengeTag: themeExtra.challengeTag, myUid: currentUserMode.userId }).map(p => p.id)];
     }
     rankedOrderRef.current = order;
     return order.map(id => byId.get(id)!).filter(Boolean);
@@ -1160,22 +1156,6 @@ const Community: React.FC<CommunityProps> = ({
     })();
     return () => { active = false; };
   }, [feedMode, isJournalOnly, currentUserMode.userId, retryKey]);
-
-  useEffect(() => {
-    if (!userPersona || isJournalOnly || feedMode !== 'foryou' || searchTag || posts.length === 0) return;
-    const key = `${posts[0]?.id}|${userPersona.archetype}|${(userPersona.taxaInterests || []).join(',')}`;
-    if (curatedForRef.current === key) return;
-    curatedForRef.current = key;
-    const firstPage = posts.slice(0, 15);
-    // Curator notes are added in place: the feed never reshuffles under the explorer's thumb
-    import('../services/genAiService').then(({ GenAiService }) => GenAiService.curateAgenticFeed(userPersona, firstPage)).then(curated => {
-      const byId = new Map(curated.map(p => [p.id, p]));
-      setPosts(prev => prev.map(p => {
-        const c: any = byId.get(p.id);
-        return c && c.curatorNote ? { ...p, curatorNote: c.curatorNote } as any : p;
-      }));
-    }).catch(() => {});
-  }, [userPersona, posts, isJournalOnly, feedMode, searchTag]);
 
   // Logo / Feed tab re-tap: back to the top of the main feed
   useEffect(() => {
@@ -2383,8 +2363,8 @@ const Community: React.FC<CommunityProps> = ({
                                         ); })()}
                                     </div>
                                     <div className="px-6 pt-2 pb-6 md:px-8 flex-1 overflow-y-auto hidden-scrollbar flex flex-col space-y-8">
-                                        {activePost.curatorNote && (
-                                            <p className="ng-small flex gap-3"><Glyph name="guide" size={16} className="text-stone-400 mt-1 shrink-0" /><span><span className="font-medium text-stone-800">Why you're seeing this:</span> {plainText(activePost.curatorNote)}</span></p>
+                                        {!isJournalOnly && feedMode === 'foryou' && whyShown(activePost, userPersona) && (
+                                            <p className="ng-small flex gap-3"><Glyph name="guide" size={16} className="text-stone-400 mt-1 shrink-0" /><span><span className="font-medium text-stone-800">Why you're seeing this:</span> {whyShown(activePost, userPersona)}</span></p>
                                         )}
                                         {(() => {
                                             const species = currentItem.labels?.[0];

@@ -21,6 +21,17 @@ export interface RankContext {
 const toMs = (t: any) => t?.toMillis ? t.toMillis() : (t?.seconds ? t.seconds * 1000 : (t ? new Date(t).getTime() : 0));
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 
+/** Words a persona interest and a sighting have in common, or undefined. */
+const sharedInterest = (p: CommunityPost, persona: NaturalistPersona) => {
+  const hay = [...(p.labels || []), ...(p.tags || []), p.caption || '', p.behavior || ''].map(x => norm(String(x))).join(' ');
+  return [...(persona.taxaInterests || []), ...(persona.habitatAffinities || [])].find(i => norm(i).length > 2 && hay.includes(norm(i)));
+};
+/** The reason in plain words, from what the explorer chose themselves. */
+export const whyShown = (p: CommunityPost, persona?: NaturalistPersona | null): string | null => {
+  const i = persona ? sharedInterest(p, persona) : undefined;
+  return i ? `you like ${i.toLowerCase()}.` : null;
+};
+
 export function scorePost(p: CommunityPost, ctx: RankContext): number {
   const now = ctx.now ?? Date.now();
   const ageH = Math.max(0, (now - toMs(p.timestamp)) / 3_600_000);
@@ -30,9 +41,7 @@ export function scorePost(p: CommunityPost, ctx: RankContext): number {
   if (ctx.followingIds?.has(p.userId)) affinity += 4;
   const persona = ctx.persona;
   if (persona) {
-    const hay = [...(p.labels || []), ...(p.tags || []), p.caption || '', p.behavior || ''].map(x => norm(String(x))).join(' ');
-    const interests = [...(persona.taxaInterests || []), ...(persona.habitatAffinities || [])].map(norm).filter(i => i.length > 2);
-    if (interests.some(i => hay.includes(i))) affinity += 3;
+    if (sharedInterest(p, persona)) affinity += 3;
     if ((persona.observationStyles || []).some(st => norm(st).includes(p.mediaType))) affinity += 1;
   }
   const ritual = ctx.challengeTag && (p.tags || []).some(t => norm(t) === norm(ctx.challengeTag!)) ? 3 : 0;

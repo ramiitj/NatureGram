@@ -1,4 +1,5 @@
 import { releasePush } from './push';
+import { monthChanged } from './monthly.ts';
 import { apiUrl } from './apiOrigin';
 import { appCheckHeaders } from './appCheck';
 import { searchTokensFor, queryTokens, sameTokens, wordsOf } from './searchTokens';
@@ -112,18 +113,6 @@ const withoutUnfollowedTeens = async (list: UserProfileData[]): Promise<UserProf
   return list.filter(u => !teens.includes(u) || followed.has(u.uid));
 };
 
-/** What an explorer has left today (same allowance for everyone, set by the admin). */
-export const getMyAllowance = async (): Promise<null | { posts: { limit: number; used: number }; liveMinutes: { limit: number; used: number; usedMs?: number }; identifications: { limit: number; used: number }; resetsAt: string }> => {
-  try {
-    const token = await auth.currentUser?.getIdToken();
-    if (!token) return null;
-    const res = await fetch(apiUrl('/api/me/allowance'), { headers: { Authorization: `Bearer ${token}` } });
-    if (!res.ok) return null;
-    const j = await res.json();
-    return j.available ? j : null;
-  } catch { return null; }
-};
-
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',
@@ -193,7 +182,7 @@ export const getCorsProxyUrl = (url: string) => {
 };
 
 const DEFAULT_CONFIG: GeminiConfig = {
-  model: 'gemini-2.5-flash-native-audio-latest',
+  model: 'models/gemini-4-live',
   systemInstruction: SYSTEM_INSTRUCTION,
   knowledgeBaseFiles: [],
   trainingExamples: []
@@ -470,9 +459,6 @@ export const FirebaseService = {
       if (docSnap.exists()) {
         const data = docSnap.data() as GeminiConfig;
         // The server pins the actual Live model; this is only a requested preference.
-        if (data.model && (data.model.includes('gemini-2.5-flash-native') || data.model === 'gemini-2.0-flash')) {
-          data.model = 'gemini-2.5-flash-native-audio-latest';
-        }
         return { ...DEFAULT_CONFIG, ...data };
       }
       return DEFAULT_CONFIG;
@@ -858,7 +844,7 @@ export const FirebaseService = {
       const allLabels = Array.from(new Set(items.flatMap(i => i.labels)));
       const caption = (extra.caption || '').trim().slice(0, 2200);
 
-      // The server checks the sighting, charges the daily allowance and writes it
+      // The server checks the sighting, counts it against the month and writes it
       const token = await auth.currentUser?.getIdToken();
       const res = await fetch(apiUrl('/api/publish'), {
         method: 'POST',
@@ -876,11 +862,12 @@ export const FirebaseService = {
       const out: any = await res.json().catch(() => ({ ok: false, message: 'Could not share right now. Please try again.' }));
       if (!res.ok || !out.ok) throw new PublishError(out.message || 'Could not share right now. Please try again.', out.code || 'unavailable', out);
       const postId: string = out.id;
+      monthChanged();
 
       if (caption && out.isPublic) FirebaseService.notifyMentions(caption, postId, 'caption').catch(() => {});
       // Research descriptors are generated after publishing so they never delay the explorer
       import('./genAiService').then(({ GenAiService }) =>
-        GenAiService.generateEthologicalDescriptors(allLabels, extra.behavior || extra.description || primaryItem.behavior || '', primaryItem.mediaType, primaryItem.locationArea)
+        GenAiService.generateEthologicalDescriptors(allLabels)
       ).then(async (desc) => {
         if (!desc) return;
         await updateDoc(doc(db, "ecosystem_feed", postId), { ethologicalDescriptors: desc }).catch(() => {});

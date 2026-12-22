@@ -3,7 +3,8 @@ import { appCheckHeaders } from './appCheck';
 import { videoKeyframes, geminiMime, geminiCanRead, plainText } from '../utils';
 import { auth } from "../firebaseConfig";
 import { signInAnonymously } from "firebase/auth";
-import type { EthologicalDescriptors, NaturalistPersona, CommunityPost } from "../types";
+import type { EthologicalDescriptors } from "../types";
+import { monthChanged } from './monthly.ts';
 
 /**
  * Governed AI analysis for NatureGram.
@@ -69,7 +70,7 @@ export interface AnalysisResult {
 }
 
 export class AiError extends Error {
-  constructor(message: string, public readonly kind: 'quota' | 'too_large' | 'auth' | 'unavailable' | 'invalid' | 'timeout' | 'offline') {
+  constructor(message: string, public readonly kind: 'quota' | 'busy' | 'too_large' | 'auth' | 'unavailable' | 'invalid' | 'timeout' | 'offline') {
     super(message);
   }
 }
@@ -91,9 +92,6 @@ export const getApiKey = async (): Promise<string> => {
   return "PROXY";
 };
 
-// Schema shapes are kept for readability; the server applies its own schema to every task.
-const Type = { OBJECT: 'OBJECT', ARRAY: 'ARRAY', STRING: 'STRING', NUMBER: 'NUMBER', BOOLEAN: 'BOOLEAN' } as const;
-
 /**
  * A few lines of fetch instead of the full Gemini SDK (about 280 KB), so the feed loads fast on
  * slow connections. The server decides prompts, models and limits; the app only names the task.
@@ -102,7 +100,7 @@ const client = async () => {
   const token = await getApiKey();
   return {
     models: {
-      generateContent: async ({ model, contents }: { model: string; contents: string | { parts: any[] }; config?: unknown }) => {
+      generateContent: async ({ model, contents }: { model: string; contents: string | { parts: any[] } }) => {
         const parts = typeof contents === 'string' ? [{ text: contents }] : contents.parts;
         const res = await fetch(apiUrl(`/api-proxy/v1beta/models/${encodeURIComponent(model)}:generateContent`), {
           method: 'POST',
@@ -110,7 +108,7 @@ const client = async () => {
           body: JSON.stringify({ contents: [{ role: 'user', parts }] }),
         });
         const json: any = await res.json().catch(() => ({}));
-        if (!res.ok) throw Object.assign(new Error(json?.error?.message || `Request failed (${res.status})`), { status: res.status });
+        if (!res.ok) throw Object.assign(new Error(json?.error?.message || `Request failed (${res.status})`), { status: res.status, reason: json?.error?.reason });
         const text = (json?.candidates?.[0]?.content?.parts || []).map((p: any) => p?.text || '').join('');
         return { text };
       },
@@ -130,9 +128,12 @@ const classify = (e: any): AiError => {
   const status = e?.status || e?.code || (msg.match(/"code":\s*(\d{3})/)?.[1] ? Number(msg.match(/"code":\s*(\d{3})/)![1]) : 0);
   if (e instanceof AiError) return e;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return new AiError("You're offline, so your guide can't look just now.", 'offline');
-  if (status === 429 || /quota|limit reached|too many|today's/i.test(msg)) return new AiError(/(You've used today's[^"]*|Daily AI limit[^"]*)/.exec(msg)?.[0] || "You've used today's identifications. You can still name sightings yourself.", 'quota');
-  if (status === 503 && /paused|resume|unavailable for a moment/i.test(msg)) return new AiError(/(AI features[^"]*|The guide is unavailable[^"]*)/.exec(msg)?.[0] || 'AI identification is temporarily unavailable.', 'unavailable');
-  if (status === 413 || /too large/i.test(msg)) return new AiError('This file is too large to analyse. Try a shorter clip.', 'too_large');
+  // The server's own words for a used-up month (they say what still works and when it returns)
+  if (e?.reason === 'allowance') return new AiError(msg, 'quota');
+  if (e?.reason === 'unreadable') return new AiError(msg, 'invalid');
+  if (status === 429) return new AiError('Your guide is busy just now. Try again in a minute, or name it yourself.', 'busy');
+  if (status === 503 && msg) return new AiError(msg, 'unavailable');
+  if (status === 413 || /too large/i.test(msg)) return new AiError(/^This clip/.test(msg) ? msg : 'This file is too large to analyse. Try a shorter clip.', 'too_large');
   if (status === 401 || status === 403) return new AiError('Please sign in again to use AI identification.', 'auth');
   // Out of credit or billing switched off upstream: no point retrying; say so plainly
   if (status === 402 || /prepayment credits|billing/i.test(msg)) return new AiError("Your guide can't name things right now. You can still name sightings yourself.", 'unavailable');
@@ -143,7 +144,7 @@ const classify = (e: any): AiError => {
   return new AiError('AI identification is temporarily unavailable.', 'unavailable');
 };
 
-/** Retries transient failures (429 per-minute, 5xx, network) with backoff; never retries quota/auth/size. */
+/** Retries transient failures (busy, 5xx, network) with backoff; never retries quota/auth/size. */
 async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
   let last: AiError | null = null;
   for (let i = 0; i < attempts; i++) {
@@ -154,64 +155,15 @@ async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
       ]);
     } catch (e) {
       last = classify(e);
-      const daily = last.kind === 'quota' && /daily|today/i.test(last.message);
+      // The server may still be working on it: asking again would pay twice
+      if (e instanceof Error && e.message === 'timeout') break;
       const noCredit = last.message.startsWith("Your guide can't name things right now") || last.message.startsWith("Your guide's AI model isn't available") || last.kind === 'invalid';
-      if (last.kind === 'auth' || last.kind === 'too_large' || last.kind === 'offline' || daily || noCredit) break;
+      if (last.kind === 'auth' || last.kind === 'too_large' || last.kind === 'offline' || last.kind === 'quota' || noCredit) break;
       if (i < attempts - 1) await new Promise(r => setTimeout(r, 800 * Math.pow(2, i) + Math.random() * 300));
     }
   }
   throw last || new AiError('AI identification is temporarily unavailable.', 'unavailable');
 }
-
-const IDENTIFY_INSTRUCTIONS = `You are NatureGram's field identification system. Your output is shown to explorers as an AI suggestion that they review before publishing.
-
-Rules:
-1. Identify every prominent organism (or natural sound source). Use the most specific taxonomic rank the evidence supports. If uncertain at species level, give the genus or family and set rank accordingly. Never guess a species to appear precise.
-2. For each organism, give "evidence": the specific visible or audible field marks you used (for example "red wattles, metallic blue neck, ocellated train").
-3. Confidence: "high" means diagnostic features are clearly visible or audible. "medium" means likely but look-alikes are possible. "low" means poor view, partial subject or many look-alikes. Overall confidence is that of the primary organism.
-4. Do not infer or state a location from the media. Do not describe people. If people are visible, set peopleVisible=true.
-5. "ecologic": 2–3 short sentences on behaviour and ecology, written as observation then interpretation, the way a good field guide talks to a curious walker. Lead with the most surprising true thing. Plain words: no jargon such as "anthropogenic", "conspecifics", "microhabitat" or "vegetative"; if a technical term is essential, explain it in the same sentence. Say "likely" or "possibly" when interpreting behaviour. Do not mention that this is a photo, video or recording.
-6. Safety flags: fungi=true for any fungus. dangerous=true for venomous, toxic or dangerous organisms. sensitiveSpecies=true for threatened (IUCN VU/EN/CR), heavily poached or nesting-sensitive species whose exact location should not be shared. isNatureSubject=false if there is no natural subject (for example a screenshot, document or indoor object).
-7. safetyNote: one short sentence when fungi, dangerous or sensitiveSpecies is true (for example "Never eat wild mushrooms based on this ID."), otherwise "".
-8. needsExpertReview=true when confidence is low, when look-alikes are dangerous (for example toxic fungi or venomous snakes), or when the species is rare for typical observations.
-9. hashtags: 3–6 lowercase tags without '#': common and scientific names (spaces removed) plus one habitat or behaviour tag.`;
-
-const ANALYSIS_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
-    identifications: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          commonName: { type: Type.STRING },
-          scientificName: { type: Type.STRING },
-          rank: { type: Type.STRING, enum: ['species', 'genus', 'family', 'order', 'class', 'kingdom', 'other'] },
-          confidence: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
-          evidence: { type: Type.STRING },
-        },
-        required: ['commonName', 'scientificName', 'rank', 'confidence', 'evidence'],
-      },
-    },
-    overallConfidence: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
-    ecologic: { type: Type.STRING },
-    hashtags: { type: Type.ARRAY, items: { type: Type.STRING } },
-    flags: {
-      type: Type.OBJECT,
-      properties: {
-        isNatureSubject: { type: Type.BOOLEAN },
-        fungi: { type: Type.BOOLEAN },
-        dangerous: { type: Type.BOOLEAN },
-        sensitiveSpecies: { type: Type.BOOLEAN },
-        peopleVisible: { type: Type.BOOLEAN },
-      },
-      required: ['isNatureSubject', 'fungi', 'dangerous', 'sensitiveSpecies', 'peopleVisible'],
-    },
-    needsExpertReview: { type: Type.BOOLEAN },
-    safetyNote: { type: Type.STRING },
-  },
-  required: ['identifications', 'overallConfidence', 'ecologic', 'hashtags', 'flags', 'needsExpertReview', 'safetyNote'],
-};
 
 const normalize = (raw: any, location?: string): AnalysisResult => {
   const ids: Identification[] = (Array.isArray(raw?.identifications) ? raw.identifications : [])
@@ -264,13 +216,8 @@ async function identify(parts: any[], context: string, location?: string): Promi
     const response = await ai.models.generateContent({
       model: MODEL_IDENTIFY,
       contents: { parts: [...parts, { text: `${context}${location && !/^-?\d/.test(location) ? `\nThe explorer is near: ${location} (use only to consider plausible species, never repeat it as fact).` : ''}` }] },
-      config: {
-        systemInstruction: IDENTIFY_INSTRUCTIONS,
-        responseMimeType: 'application/json',
-        responseSchema: ANALYSIS_SCHEMA as any,
-        temperature: 0.2,
-      },
     });
+    monthChanged();
     let raw: any;
     try { raw = JSON.parse(response.text || '{}'); } catch { throw new AiError('The AI returned an unreadable answer.', 'invalid'); }
     const result = normalize(raw, location);
@@ -316,79 +263,20 @@ export const GenAiService = {
   },
 
   /**
-   * Structured ethological / bioacoustic descriptors for the research dataset.
-   * Returns null on failure. Never fabricates placeholder measurements.
+   * Structured facts about a species for the research dataset (written once per species, then kept by
+   * the server). Returns null on failure. Never fabricates placeholder measurements.
    */
-  generateEthologicalDescriptors: async (
-    labels: string[], behavior: string, mediaType: 'image' | 'video' | 'audio', _locationArea?: string
-  ): Promise<EthologicalDescriptors | null> => {
-    if (!labels.length) return null;
+  generateEthologicalDescriptors: async (labels: string[]): Promise<EthologicalDescriptors | null> => {
+    if (!labels[0]) return null;
     try {
       const ai = await client();
       return await withRetry(async () => {
-        const response = await ai.models.generateContent({
-          model: 'ng-describe',
-          contents: `Give general, literature-level ethological descriptors for these organisms. These describe the species, not measurements of this recording.
-Organisms: ${labels.slice(0, 4).join(', ')}
-Observed behaviour notes: ${behavior.slice(0, 600)}
-Media type: ${mediaType}
-Use "unknown" for any field you are not confident about. Never invent precise numbers. Give frequency ranges only if the species' vocal range is well documented.`,
-          config: {
-            temperature: 0.2,
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                bioacousticProfile: { type: Type.OBJECT, properties: { frequencyRangeHz: { type: Type.STRING }, vocalizationType: { type: Type.STRING }, callRhythmPattern: { type: Type.STRING } } },
-                visualEthology: { type: Type.OBJECT, properties: { motionPosture: { type: Type.STRING }, diagnosticMarkings: { type: Type.ARRAY, items: { type: Type.STRING } } } },
-                habitatNiche: { type: Type.OBJECT, properties: { microHabitat: { type: Type.STRING }, environmentalContext: { type: Type.STRING } } },
-              },
-            } as any,
-          },
-        });
+        const response = await ai.models.generateContent({ model: 'ng-describe', contents: `Organisms: ${labels[0]}` });
         const parsed = JSON.parse(response.text || '{}');
-        return { ...parsed, aiDescriptorVersion: `describe-2026.11-1/${'ng-describe'}` } as EthologicalDescriptors;
+        return { ...parsed, aiDescriptorVersion: 'describe-2026.12-1/ng-describe' } as EthologicalDescriptors;
       }, 2);
     } catch {
       return null;
-    }
-  },
-
-  /**
-   * Persona-based feed curation: ranks candidates for an explorer's naturalist persona and
-   * writes short, factual curator notes. On failure, returns the input order without notes.
-   */
-  curateAgenticFeed: async (persona: NaturalistPersona, candidatePosts: CommunityPost[]): Promise<CommunityPost[]> => {
-    if (!candidatePosts?.length) return [];
-    const pool = candidatePosts.slice(0, 15);
-    try {
-      const ai = await client();
-      const summary = pool.map(p => `[${p.id}] ${p.labels?.slice(0, 3).join(', ') || 'unidentified'} | ${p.mediaType} | ${(p.caption || p.behavior || '').slice(0, 140)}`).join('\n');
-      const result = await withRetry(async () => {
-        const response = await ai.models.generateContent({
-          model: 'ng-curate',
-          contents: `Explorer persona: archetype "${persona.archetype || 'Explorer'}"; interests: ${(persona.taxaInterests || []).join(', ') || 'all taxa'}; styles: ${(persona.observationStyles || []).join(', ') || 'all'}; habitats: ${(persona.habitatAffinities || []).join(', ') || 'all'}; focus: ${persona.customFocus || 'none'}.
-Rank the most relevant sightings (up to 12) for this explorer. For each, write one factual sentence (no emojis, no invented facts beyond the listed details) on why it matches.
-Sightings:\n${summary}`,
-          config: {
-            temperature: 0.3,
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: { curatedItems: { type: Type.ARRAY, items: { type: Type.OBJECT, properties: { postId: { type: Type.STRING }, curatorNote: { type: Type.STRING }, relevanceScore: { type: Type.NUMBER } }, required: ['postId', 'curatorNote', 'relevanceScore'] } } },
-              required: ['curatedItems'],
-            } as any,
-          },
-        });
-        return JSON.parse(response.text || '{}');
-      }, 2);
-      const map = new Map<string, { note: string; score: number }>();
-      (result.curatedItems || []).forEach((i: any) => { if (i?.postId && i.curatorNote) map.set(i.postId, { note: String(i.curatorNote).replace(/\p{Extended_Pictographic}/gu, '').trim().slice(0, 220), score: Number(i.relevanceScore) || 0 }); });
-      const ranked = pool.filter(p => map.has(p.id)).sort((a, b) => map.get(b.id)!.score - map.get(a.id)!.score).map(p => ({ ...p, curatorNote: map.get(p.id)!.note }));
-      const rest = candidatePosts.filter(p => !map.has(p.id));
-      return [...ranked, ...rest];
-    } catch {
-      return candidatePosts;
     }
   },
 
@@ -400,15 +288,6 @@ Sightings:\n${summary}`,
       const response = await ai.models.generateContent({
         model: MODEL_SYNTHESIZE,
         contents: `Write a short title (max 8 words) and a 2–3 sentence summary for this set of nature sightings from one outing. Use only the facts given and do not add species or claims.\n${summaryText}`,
-        config: {
-          responseMimeType: 'application/json',
-          temperature: 0.4,
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: { title: { type: Type.STRING }, description: { type: Type.STRING } },
-            required: ['title', 'description'],
-          },
-        },
       });
       const r = JSON.parse(response.text || '{}');
       if (!r.title) throw new AiError('No summary produced.', 'invalid');
