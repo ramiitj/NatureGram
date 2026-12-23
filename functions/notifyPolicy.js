@@ -24,6 +24,9 @@ export const TITLES = Object.freeze({
 
 const ms = (t) => (t && typeof t.toMillis === 'function' ? t.toMillis() : t instanceof Date ? t.getTime() : typeof t === 'number' ? t : t?._seconds ? t._seconds * 1000 : t?.seconds ? t.seconds * 1000 : 0);
 
+/** Age details are private (age_records/{uid}); until an account's have been moved they are on its profile. */
+export const withAge = (profile, record) => (record?.ageBand ? { ...(profile || {}), ageBand: record.ageBand, adultFrom: record.adultFrom } : profile);
+
 /** Same rule as server/guardian.js bandOf: a teen until adultFrom passes. */
 export function isTeenProfile(profile, now = Date.now()) {
   if (!profile || profile.ageBand !== 'teen') return false;

@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import Glyph from './Glyph';
 import { FirebaseService } from '../services/firebaseService';
-import { withdrawGuardian, deleteChildAccount, isTeenProfile } from '../services/guardian';
-import type { UserProfileData } from '../types';
+import { withdrawGuardian, deleteChildAccount, isTeenProfile, getAgeRecord, withAge } from '../services/guardian';
 
 interface Child { uid: string; username: string; avatarUrl?: string; status: string; deletion: boolean }
 
@@ -20,7 +19,8 @@ const GuardianCare: React.FC<{ uids: string[]; me: string; onToast?: (m: string)
     if (preview) return;
     let alive = true;
     Promise.all(uids.slice(0, 10).map(async uid => {
-      const p = await FirebaseService.getUserProfile(uid).catch(() => null) as UserProfileData | null;
+      const [profile, age] = await Promise.all([FirebaseService.getUserProfile(uid).catch(() => null), getAgeRecord(uid)]);
+      const p = profile && withAge(profile, age);
       // Only the teens this account is still the parent of record for
       if (!p || !isTeenProfile(p) || p.guardian?.parentUid !== me) return null;
       return { uid, username: p.username || 'Explorer', avatarUrl: p.avatarUrl, status: p.guardian?.status || 'none', deletion: !!p.guardian?.deletionRequestedAt } as Child;

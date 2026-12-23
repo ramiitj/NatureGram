@@ -20,8 +20,6 @@ import {
   orderBy,
   limit,
   startAfter,
-  startAt,
-  endAt,
   onSnapshot,
   serverTimestamp,
   arrayUnion,
@@ -67,7 +65,7 @@ import { NATURALIST_THEMES } from "../constants/naturalists";
 
 import { DailyTheme } from "./themeService";
 import { looksLikeSpam, extForMime } from '../utils';
-import { isTeenProfile } from './guardian';
+import { isTeenProfile, getAgeRecord, saveAgeBand, withAge } from './guardian';
 
 /** A sighting the server held back, with words the explorer can act on. */
 export class PublishError extends Error {
@@ -96,21 +94,31 @@ const mutedNow = () => (mutedCache.uid && mutedCache.uid === auth.currentUser?.u
 const withoutMuted = <T extends { userId?: string; senderId?: string }>(list: T[], muted: Set<string> = mutedNow()): T[] =>
   muted.size ? list.filter(x => !muted.has(String(x.userId || x.senderId || ''))) : list;
 
+/** Explorers by name, from the server (server/people.js): profiles can't be listed from an app. */
+const askExplorers = async (params: Record<string, string>): Promise<UserProfileData[]> => {
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) return [];
+  const res = await fetch(apiUrl(`/api/explorers?${new URLSearchParams(params)}`), { headers: { Authorization: `Bearer ${token}` } });
+  return res.ok ? ((await res.json()).items || []) : [];
+};
+
 /**
- * Teen mode: a teenage explorer isn't suggested in search or explorer lists to people who don't
- * follow them (or to anyone at all before a parent has said yes). Their own account and their
- * parent still find them.
+ * A field note and its count, in one step (firestore.rules lets the count move only with the note).
+ * If the count can't move with it (say it has drifted to zero), the note alone is still written or
+ * removed, and the nightly recount puts the number right.
  */
-const withoutUnfollowedTeens = async (list: UserProfileData[]): Promise<UserProfileData[]> => {
-  const me = auth.currentUser?.uid;
-  const teens = list.filter(u => isTeenProfile(u) && u.uid !== me && u.guardian?.parentUid !== me);
-  if (!teens.length) return list;
-  if (!me) return list.filter(u => !teens.includes(u));
-  const followed = new Set((await Promise.all(teens.map(async u => {
-    if (u.guardian?.status !== 'approved') return null;
-    try { return (await getDoc(doc(db, 'users', me, 'following', u.uid))).exists() ? u.uid : null; } catch { return null; }
-  }))).filter(Boolean) as string[]);
-  return list.filter(u => !teens.includes(u) || followed.has(u.uid));
+const countedNote = async (postId: string, noteId: string, by: 1 | -1, write: (b: ReturnType<typeof writeBatch>) => void, alone: () => Promise<void>) => {
+  const thumb = doc(db, 'feed_thumbnails', postId);
+  const listed = await getDoc(thumb).then(s => s.exists()).catch(() => false);
+  const b = writeBatch(db);
+  write(b);
+  const step = { commentCount: increment(by), lastCommentId: noteId };
+  b.update(doc(db, 'ecosystem_feed', postId), step);
+  if (listed) b.update(thumb, step);
+  try { await b.commit(); } catch (e: any) {
+    if (e?.code !== 'permission-denied') throw e;
+    await alone();
+  }
 };
 
 export enum OperationType {
@@ -257,16 +265,6 @@ export const FirebaseService = {
     } catch (e) { return null; }
   },
 
-  getAllUsers: async (): Promise<UserProfileData[]> => {
-    try {
-      const snap = await getDocs(collection(db, "users"));
-      return await withoutUnfollowedTeens(snap.docs.map(d => ({ uid: d.id, ...d.data() } as UserProfileData)));
-    } catch (e) {
-      console.error("Error fetching all users:", e);
-      return [];
-    }
-  },
-
   getAllPosts: async (): Promise<CommunityPost[]> => {
     try {
       const snap = await getDocs(collection(db, "ecosystem_feed"));
@@ -403,7 +401,9 @@ export const FirebaseService = {
       ? await linkWithCredential(current, EmailAuthProvider.credential(email, pass))
       : await createUserWithEmailAndPassword(auth, email, pass);
     try {
-        const band: Record<string, any> = opts.ageBand ? { ageBand: opts.ageBand, ...(opts.ageBand === 'teen' && opts.adultFrom ? { adultFrom: opts.adultFrom } : {}) } : {};
+        const given: Record<string, any> = opts.ageBand ? { ageBand: opts.ageBand, ...(opts.ageBand === 'teen' && opts.adultFrom ? { adultFrom: opts.adultFrom } : {}) } : {};
+        // The age details are private; on the profile only if the private record can't be written
+        const band = opts.ageBand && await saveAgeBand(cred.user.uid, given as any) ? {} : given;
         const existing: any = await FirebaseService.ensureUserProfile(cred.user.uid, email, false, band);
         const desired = (username || '').trim().replace(/[^a-zA-Z0-9_.]/g, '').slice(0, 30);
         // A guest upgrading already has a profile: the band is added to it once
@@ -1230,11 +1230,8 @@ export const FirebaseService = {
     const commentsRef = collection(db, "ecosystem_feed", postId, "comments");
     const commentData: any = { userId, userName, text: clean, timestamp: serverTimestamp() };
     if (userProfile?.avatarUrl) commentData.avatarUrl = userProfile.avatarUrl;
-    await addDoc(commentsRef, commentData);
-    await updateDoc(doc(db, "ecosystem_feed", postId), { commentCount: increment(1) });
-    try {
-        await updateDoc(doc(db, "feed_thumbnails", postId), { commentCount: increment(1) });
-    } catch(e) {}
+    const note = doc(commentsRef);
+    await countedNote(postId, note.id, 1, b => b.set(note, commentData), () => setDoc(note, commentData));
 
     try {
       const postSnap = await getDoc(doc(db, "ecosystem_feed", postId));
@@ -1257,11 +1254,8 @@ export const FirebaseService = {
   },
 
   deleteComment: async (postId: string, commentId: string) => {
-    await deleteDoc(doc(db, "ecosystem_feed", postId, "comments", commentId));
-    try {
-      await updateDoc(doc(db, "ecosystem_feed", postId), { commentCount: increment(-1) });
-      await updateDoc(doc(db, "feed_thumbnails", postId), { commentCount: increment(-1) });
-    } catch (e) { /* counter best-effort */ }
+    const note = doc(db, "ecosystem_feed", postId, "comments", commentId);
+    await countedNote(postId, commentId, -1, b => b.delete(note), () => deleteDoc(note));
   },
 
   /**
@@ -1426,16 +1420,7 @@ export const FirebaseService = {
   searchUsers: async (term: string, max = 8): Promise<UserProfileData[]> => {
     const q = term.trim().replace(/^@/, '');
     if (q.length < 2) return [];
-    const lower = q.toLowerCase();
-    const run = async (field: string, value: string) => {
-      try {
-        const snap = await getDocs(query(collection(db, "users"), orderBy(field), startAt(value), endAt(value + '\uf8ff'), limit(max)));
-        return snap.docs.map(d => ({ uid: d.id, ...(d.data() as any) } as UserProfileData));
-      } catch { return []; }
-    };
-    const [a, b, c] = await Promise.all([run('usernameLower', lower), run('username', q), run('username', lower)]);
-    const seen = new Set<string>();
-    return (await withoutUnfollowedTeens([...a, ...b, ...c].filter(u => !u.isAnonymous && !seen.has(u.uid) && seen.add(u.uid)))).slice(0, max);
+    return (await askExplorers({ q })).slice(0, max);
   },
 
   /**
@@ -1525,14 +1510,7 @@ export const FirebaseService = {
   },
 
   findUserByUsername: async (username: string): Promise<UserProfileData | null> => {
-    const u = username.replace(/^@/, '');
-    for (const [field, value] of [['usernameLower', u.toLowerCase()], ['username', u]] as const) {
-      try {
-        const snap = await getDocs(query(collection(db, "users"), where(field, "==", value), limit(1)));
-        if (!snap.empty) return { uid: snap.docs[0].id, ...(snap.docs[0].data() as any) } as UserProfileData;
-      } catch { /* try next */ }
-    }
-    return null;
+    return (await askExplorers({ name: username.replace(/^@/, '') }).catch(() => []))[0] || null;
   },
 
   /** Notify explorers @mentioned in a caption or comment (max 5 per text). */
@@ -1591,15 +1569,15 @@ export const FirebaseService = {
     const ref = doc(db, 'conversations', cid);
     const existingSnap = await getDoc(ref).catch(() => null);
     if (!existingSnap || !existingSnap.exists()) {
-      const [mine, theirs] = await Promise.all([FirebaseService.getUserProfile(me.uid), FirebaseService.getUserProfile(otherUid)]);
-      // Teen mode: letters only between explorers who follow each other, once a parent has said yes
-      // (the rules enforce this; here it gets a kind explanation instead of a bare failure)
-      const meTeen = isTeenProfile(mine), themTeen = isTeenProfile(theirs);
+      const [profile, age, theirs] = await Promise.all([FirebaseService.getUserProfile(me.uid), getAgeRecord(me.uid), FirebaseService.getUserProfile(otherUid)]);
+      const mine = withAge(profile, age);
+      // Teen mode: letters only between explorers who follow each other, once a parent has said yes. The rules
+      // decide; nobody but a teen themselves is told that age is the reason.
+      const meTeen = isTeenProfile(mine);
       if (meTeen && mine?.guardian?.status !== 'approved') throw new Error('Letters open once a grown-up has said yes to your field page.');
-      if (themTeen && theirs?.guardian?.status !== 'approved') throw new Error('This explorer can\'t receive letters yet.');
-      if (meTeen || themTeen) {
+      if (meTeen) {
         const [a, b] = await Promise.all([getDoc(doc(db, 'users', me.uid, 'following', otherUid)).catch(() => null), getDoc(doc(db, 'users', otherUid, 'following', me.uid)).catch(() => null)]);
-        if (!a?.exists() || !b?.exists()) throw new Error(meTeen ? 'You can write letters to explorers you both follow.' : 'Letters with this explorer open once you both follow each other.');
+        if (!a?.exists() || !b?.exists()) throw new Error('You can write letters to explorers you both follow.');
       }
       await setDoc(ref, {
         participants,
@@ -1610,6 +1588,8 @@ export const FirebaseService = {
         lastMessage: null,
         updatedAt: serverTimestamp(),
         lastReadAt: { [me.uid]: serverTimestamp() },
+      }).catch((e: any) => {
+        throw e?.code === 'permission-denied' ? new Error('You can\'t write to this explorer just now. Following each other may open letters.') : e;
       });
     }
     return cid;
@@ -1873,8 +1853,9 @@ export const FirebaseService = {
     const uid = me.uid;
     const safe = async <T,>(fn: () => Promise<T>, fallback: T) => { try { return await fn(); } catch { return fallback; } };
     const docsOf = (snap: any) => snap.docs.map((d: any) => ({ id: d.id, ...d.data() }));
-    const [profile, posts, following, followers, saved, drafts, privateDocs, comments, memory] = await Promise.all([
+    const [profile, ageRecord, posts, following, followers, saved, drafts, privateDocs, comments, memory] = await Promise.all([
       safe(() => FirebaseService.getUserProfile(uid), null),
+      getAgeRecord(uid),
       safe(async () => docsOf(await getDocs(query(collection(db, "ecosystem_feed"), where("userId", "==", uid)))), []),
       safe(async () => docsOf(await getDocs(collection(db, "users", uid, "following"))), []),
       safe(async () => docsOf(await getDocs(collection(db, "users", uid, "followers"))), []),
@@ -1887,7 +1868,7 @@ export const FirebaseService = {
     const data = {
       exportedAt: new Date().toISOString(),
       account: { uid, email: me.email, emailVerified: me.emailVerified, createdAt: me.metadata.creationTime },
-      profile, posts, comments, following, followers, saved, drafts, privateObservationData: privateDocs, naturalistMemory: memory,
+      profile, ageRecord, posts, comments, following, followers, saved, drafts, privateObservationData: privateDocs, naturalistMemory: memory,
     };
     return new Blob([JSON.stringify(data, (_k, v) => (v && typeof v.toDate === 'function' ? v.toDate().toISOString() : v), 2)], { type: 'application/json' });
   },
@@ -1984,8 +1965,11 @@ export const FirebaseService = {
         : [data.rawLocation || null];
       if (!coords[0] && data.rawLocation) coords[0] = data.rawLocation;
       if (data.userId) {
-        await setDoc(doc(db, "users", data.userId, "private", `obs_${d.id}`), {
-          postId: d.id, rawLocations: coords, migratedAt: serverTimestamp(),
+        const own = doc(db, "users", data.userId, "private", `obs_${d.id}`);
+        // Private notes already there are kept; only the gaps are filled
+        const had: any[] = (await getDoc(own)).data()?.rawLocations || [];
+        await setDoc(own, {
+          postId: d.id, rawLocations: Array.from({ length: Math.max(had.length, coords.length) }, (_, i) => had[i] || coords[i] || null), migratedAt: serverTimestamp(),
         }, { merge: true });
       }
       const updates: any = { rawLocation: deleteField() };

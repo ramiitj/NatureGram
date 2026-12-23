@@ -30,7 +30,7 @@ import { moderationBody, policyText, findPolicyBreach, safetyRefusal } from './a
 import { textFlags } from './moderationText.js';
 import { searchTokensFor } from './searchTokens.js';
 import { appCheckMiddleware } from './appCheck.js';
-import { teenPolicy, graduateIfDue } from './guardian.js';
+import { teenPolicy, profileWithBand } from './guardian.js';
 import { queueIndexNow } from './indexNow.js';
 import { previewFields, serverPreview, hasSharp } from './media.js';
 import { recomputeUserStats } from './userStats.js';
@@ -265,7 +265,8 @@ export function mountPublish(app, deps) {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const g = settings.guidance;
     // Teen mode: until a parent approves, sightings stay in the journal; after, never where
-    const profile = await graduateIfDue(db, user.uid, (await db.doc(`users/${user.uid}`).get().catch(() => null))?.data() || {});
+    let profile;
+    try { profile = await profileWithBand(db, user.uid) || {}; } catch { return say(503, 'unavailable', 'Unavailable for a moment. Please try again.'); }
     const teen = teenPolicy(profile);
 
     // Shared with everyone (counts against the month's shares) or kept to "Only me" (its own generous cap)
@@ -546,7 +547,10 @@ export function mountPublish(app, deps) {
     const first = Array.isArray(post.items) && post.items[0]?.mediaType === 'image' ? post.items[0] : null;
     const fullSize = post.moderation?.status === 'edited' && first?.originalImageUrl && first.originalImageUrl !== post.originalImageUrl && ownMedia(first.originalImageUrl, user.uid, ['snapshots'])
       ? { originalImageUrl: first.originalImageUrl, associatedImageUrls: (first.associatedImageUrls || []).filter(u => ownMedia(u, user.uid, ['snapshots'])).slice(0, 8) } : {};
-    const teen = makePublic ? teenPolicy(await graduateIfDue(db, user.uid, (await db.doc(`users/${user.uid}`).get().catch(() => null))?.data() || {})) : { teen: false };
+    let teen = { teen: false };
+    if (makePublic) {
+      try { teen = teenPolicy(await profileWithBand(db, user.uid)); } catch { return res.status(503).json({ ok: false, message: 'Unavailable for a moment. Please try again.' }); }
+    }
     if (makePublic && teen.teen && !teen.approved) return res.status(403).json({ ok: false, code: 'guardian', message: 'Sharing opens once a grown-up says yes. Your sighting is safe in your journal.' });
     if (makePublic) {
       // Every picture, clip and sound must still be the explorer's own upload
@@ -609,9 +613,17 @@ export function mountPublish(app, deps) {
       if (!chargedShare.ok) return res.status(429).json({ ok: false, code: 'allowance', message: laterWords(limits) });
     }
     const batch = db.batch();
+    // An older sighting may still carry its exact coordinates: they move to the explorer's private notes first
+    const exact = makePublic ? exactPlaces(post) : null;
+    const bare = exact ? { rawLocation: FieldValue.delete(), ...(Array.isArray(post.items) ? { items: withoutExact(post.items) } : {}) } : {};
+    if (exact) {
+      const obsRef = db.doc(`users/${user.uid}/private/obs_${id}`);
+      const kept = (await obsRef.get()).data()?.rawLocations;
+      batch.set(obsRef, { postId: id, rawLocations: keepExact(kept, exact), movedAt: FieldValue.serverTimestamp() }, { merge: true });
+    }
     // A teen's sighting joins the feed without its place
     const hidePlace = makePublic && teen.teen ? { showLocation: false, locationArea: '' } : {};
-    batch.update(ref, { ...(recheck ? { isPublic: true, moderation: recheck } : { isPublic: makePublic }), ...fullSize, ...hidePlace, ...(chargedShare ? { privateSave: false } : {}) });
+    batch.update(ref, { ...(recheck ? { isPublic: true, moderation: recheck } : { isPublic: makePublic }), ...fullSize, ...bare, ...hidePlace, ...(chargedShare ? { privateSave: false } : {}) });
     if (makePublic) batch.set(db.doc(`feed_thumbnails/${id}`), thumbnailOf(id, { ...post, ...hidePlace, isPublic: true }));
     else batch.delete(db.doc(`feed_thumbnails/${id}`));
     if (lookLater) {
@@ -632,6 +644,18 @@ export function mountPublish(app, deps) {
     res.json({ ok: true, isPublic: makePublic });
   });
 }
+
+/** Exact coordinates still written on a sighting, one per item (null when there are none at all). */
+export function exactPlaces(post) {
+  const items = Array.isArray(post?.items) && post.items.length ? post.items : [null];
+  const at = items.map(i => i?.rawLocation || null);
+  if (!at[0] && post?.rawLocation) at[0] = post.rawLocation;
+  const written = 'rawLocation' in (post || {}) || items.some(i => i && 'rawLocation' in i);
+  return written ? at : null;
+}
+export const withoutExact = (items) => items.map(i => { if (!i || typeof i !== 'object') return i; const { rawLocation, ...rest } = i; return rest; });
+/** What the private notes already hold stays; only gaps are filled. */
+export const keepExact = (kept, found) => Array.from({ length: Math.max(kept?.length || 0, found.length) }, (_, i) => kept?.[i] || found[i] || null);
 
 /** The words of an edit, trimmed to size. A part that wasn't sent is left alone (undefined). */
 export function cleanWords(body) {

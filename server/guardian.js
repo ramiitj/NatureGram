@@ -1,7 +1,7 @@
 /**
  * Teen mode with a parent's consent (India's DPDP Act 2023 treats under-18s as children).
  *
- * An explorer aged 13 to 17 signs up normally; their profile carries ageBand 'teen' and adultFrom
+ * An explorer aged 13 to 17 signs up normally; their private age record (server/ageRecord.js) carries ageBand 'teen' and adultFrom
  * (the first day of the month they turn 18; no date of birth is stored). Until a parent or guardian
  * approves, their notebook is private: they can browse and keep a journal, nothing more. After
  * approval they can share sightings (never where), write letters to explorers they both follow,
@@ -24,6 +24,7 @@ import crypto from 'crypto';
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { ageRef, readProfile, ageHome, dropChild } from './ageRecord.js';
 import { sendMail, letterHtml, letterText, mailConfigured, publicOrigin } from './mailer.js';
 
 export const GUARDIAN_POLICY_VERSION = '2026-11-teen-1';
@@ -168,19 +169,20 @@ function parentLetter({ teenName, link, accent, naturalist }) {
 export async function graduateIfDue(db, uid, profile, now = Date.now()) {
   if (!db || !profile || !teenPolicy(profile, now).due) return profile;
   const parentUid = profile.guardian?.parentUid || null;
-  const batch = db.batch();
-  batch.set(db.doc(`users/${uid}`), { ageBand: 'adult', adultFrom: FieldValue.delete(), guardian: FieldValue.delete(), graduatedAt: FieldValue.serverTimestamp() }, { merge: true });
-  if (parentUid) batch.set(db.doc(`users/${parentUid}`), { guardianOf: FieldValue.arrayRemove(uid) }, { merge: true });
-  batch.set(db.doc(`guardian_consents/${uid}`), { status: 'graduated', graduatedAt: FieldValue.serverTimestamp(), history: FieldValue.arrayUnion({ event: 'graduated', at: Timestamp.fromMillis(now) }) }, { merge: true });
-  await batch.commit().catch(() => {});
+  try {
+    const batch = db.batch();
+    batch.set(await ageHome(db, uid), { ageBand: 'adult', adultFrom: FieldValue.delete(), guardian: FieldValue.delete(), graduatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    if (parentUid) await dropChild(db, batch, parentUid, uid);
+    batch.set(db.doc(`guardian_consents/${uid}`), { status: 'graduated', graduatedAt: FieldValue.serverTimestamp(), history: FieldValue.arrayUnion({ event: 'graduated', at: Timestamp.fromMillis(now) }) }, { merge: true });
+    await batch.commit();
+  } catch { /* the nightly pass does it (functions/index.js) */ }
   const { adultFrom, guardian, ...rest } = profile;
   return { ...rest, ageBand: 'adult' };
 }
 
-/** The explorer's profile, graduated first if their 18th has come. */
+/** The explorer's profile with their age details, graduated first if their 18th has come. Throws when it can't be read. */
 export async function profileWithBand(db, uid) {
-  const snap = await db.doc(`users/${uid}`).get().catch(() => null);
-  const profile = snap?.exists ? snap.data() : null;
+  const profile = await readProfile(db, uid);
   return profile ? graduateIfDue(db, uid, profile) : null;
 }
 
@@ -199,7 +201,9 @@ export function mountGuardian(app, deps) {
     if (!db) return say(res, 503, 'unavailable', 'This is unavailable for a moment. Please try again.');
     const user = await userOf(req);
     if (!user || user.isAnonymous) return say(res, 401, 'auth', 'Please sign in again.');
-    const profile = await profileWithBand(db, user.uid);
+    const profile = await profileWithBand(db, user.uid).catch(() => undefined);
+    if (profile === undefined) return say(res, 503, 'unavailable', 'This is unavailable for a moment. Please try again.');
+    const home = await ageHome(db, user.uid);
     const policy = teenPolicy(profile);
     if (!policy.teen) return say(res, 400, 'not-teen', 'Your account doesn\'t need a grown-up\'s OK.');
     if (policy.approved) return say(res, 409, 'approved', 'Your grown-up has already said yes.');
@@ -236,7 +240,7 @@ export function mountGuardian(app, deps) {
       sends: [...recent.slice(-9), now], updatedAt: FieldValue.serverTimestamp(),
       history: FieldValue.arrayUnion({ event: previous && previous.emailHash === eh ? 'resent' : 'requested', at: Timestamp.fromMillis(now) }),
     }, { merge: true });
-    batch.set(db.doc(`users/${user.uid}`), { guardian: { status: 'pending', emailHash: eh, requestedAt: FieldValue.serverTimestamp() } }, { merge: true });
+    batch.set(home, { guardian: { status: 'pending', emailHash: eh, requestedAt: FieldValue.serverTimestamp() } }, { merge: true });
     try { await batch.commit(); } catch (e) {
       log('error', 'guardian request write failed', { uid: user.uid, error: String(e.message).slice(0, 120) });
       return say(res, 503, 'unavailable', 'This is unavailable for a moment. Please try again.');
@@ -290,18 +294,19 @@ export function mountGuardian(app, deps) {
     const r = (await ref.get().catch(() => null))?.data() || null;
     const state = requestState(r);
     if (state !== 'open') { say(res, state === 'invalid' ? 404 : 410, state, state === 'expired' ? 'This link has expired.' : state === 'invalid' ? 'This link isn\'t one we recognise.' : 'This link has already been used.'); return null; }
-    const parentProfile = await profileWithBand(db, parent.uid);
+    let parentProfile, teenProfile;
+    try { [parentProfile, teenProfile] = await Promise.all([profileWithBand(db, parent.uid), profileWithBand(db, r.teenUid)]); }
+    catch { say(res, 503, 'unavailable', 'This is unavailable for a moment. Please try again.'); return null; }
     const problem = parentProblem({ parent, parentProfile, teenUid: r.teenUid, confirmAdult: body.confirmAdult, confirmGuardian: body.confirmGuardian, requestEmailHash: r.emailHash || null }, { forDecline });
     if (problem) { say(res, problem.status, problem.code, problem.message); return null; }
-    const teenProfile = await profileWithBand(db, r.teenUid);
     if (!teenProfile || !teenPolicy(teenProfile).teen) { say(res, 410, 'not-teen', 'This explorer no longer needs a grown-up\'s OK.'); return null; }
-    return { db, ref, r, parent, teenProfile, hash: tokenHash(t) };
+    return { db, ref, r, parent, teenProfile, home: await ageHome(db, r.teenUid), hash: tokenHash(t) };
   };
 
   app.post('/api/guardian/approve', limiter, json, async (req, res) => {
     const ctx = await settle(req, res, false);
     if (!ctx) return;
-    const { db, ref, r, parent, teenProfile, hash } = ctx;
+    const { db, ref, r, parent, teenProfile, home, hash } = ctx;
     const teenUid = r.teenUid;
     const emailMatched = Boolean(parent.email && emailHash(teenUid, parent.email) === r.emailHash);
     try {
@@ -315,8 +320,8 @@ export function mountGuardian(app, deps) {
           confirmations: { adult: true, guardian: true }, request: hash, openRequest: FieldValue.delete(), adultFrom: teenProfile.adultFrom || null,
           history: FieldValue.arrayUnion({ event: 'approved', by: parent.uid, at: Timestamp.now() }),
         }, { merge: true });
-        tx.set(db.doc(`users/${teenUid}`), { guardian: { status: 'approved', parentUid: parent.uid, approvedAt: FieldValue.serverTimestamp() } }, { merge: true });
-        tx.set(db.doc(`users/${parent.uid}`), { guardianOf: FieldValue.arrayUnion(teenUid) }, { merge: true });
+        tx.set(home, { guardian: { status: 'approved', parentUid: parent.uid, approvedAt: FieldValue.serverTimestamp() } }, { merge: true });
+        tx.set(ageRef(db, parent.uid), { guardianOf: FieldValue.arrayUnion(teenUid) }, { merge: true });
       });
     } catch (e) {
       if (e.code === 'used') return say(res, 410, 'used', 'This link has already been used.');
@@ -334,11 +339,11 @@ export function mountGuardian(app, deps) {
   app.post('/api/guardian/decline', limiter, json, async (req, res) => {
     const ctx = await settle(req, res, true);
     if (!ctx) return;
-    const { db, ref, r, parent, hash } = ctx;
+    const { db, ref, r, parent, home, hash } = ctx;
     const batch = db.batch();
     batch.set(ref, { status: 'declined', parentEmail: FieldValue.delete(), settledAt: FieldValue.serverTimestamp(), settledBy: parent.uid }, { merge: true });
     batch.set(db.doc(`guardian_consents/${r.teenUid}`), { status: 'declined', declinedAt: FieldValue.serverTimestamp(), request: hash, openRequest: FieldValue.delete(), history: FieldValue.arrayUnion({ event: 'declined', by: parent.uid, at: Timestamp.now() }) }, { merge: true });
-    batch.set(db.doc(`users/${r.teenUid}`), { guardian: { status: 'declined', declinedAt: FieldValue.serverTimestamp() } }, { merge: true });
+    batch.set(home, { guardian: { status: 'declined', declinedAt: FieldValue.serverTimestamp() } }, { merge: true });
     await batch.commit();
     log('info', 'guardian declined', { teenUid: r.teenUid });
     res.json({ ok: true });
@@ -387,7 +392,7 @@ export function mountGuardian(app, deps) {
     if (hidden === null) return say(res, 503, 'unavailable', 'We couldn\'t make everything private just now. Please try again.');
     const batch = db.batch();
     batch.set(db.doc(`guardian_consents/${teenUid}`), { status: 'withdrawn', withdrawnAt: FieldValue.serverTimestamp(), history: FieldValue.arrayUnion({ event: 'withdrawn', by: parent.uid, at: Timestamp.now() }) }, { merge: true });
-    batch.set(db.doc(`users/${teenUid}`), { guardian: { status: 'withdrawn', withdrawnAt: FieldValue.serverTimestamp() } }, { merge: true });
+    batch.set(await ageHome(db, teenUid), { guardian: { status: 'withdrawn', withdrawnAt: FieldValue.serverTimestamp() } }, { merge: true });
     await batch.commit();
     await makePrivate(db, teenUid); // anything shared in between
     await db.collection(`users/${teenUid}/notifications`).add({
@@ -408,7 +413,7 @@ export function mountGuardian(app, deps) {
     const batch = db.batch();
     batch.set(db.doc(`deletion_requests/${teenUid}`), { uid: teenUid, requestedBy: parent.uid, reason: 'guardian', status: 'open', createdAt: FieldValue.serverTimestamp() }, { merge: true });
     batch.set(db.doc(`guardian_consents/${teenUid}`), { status: 'deletion-requested', deletionRequestedAt: FieldValue.serverTimestamp(), history: FieldValue.arrayUnion({ event: 'deletion-requested', by: parent.uid, at: Timestamp.now() }) }, { merge: true });
-    batch.set(db.doc(`users/${teenUid}`), { guardian: { status: 'withdrawn', deletionRequestedAt: FieldValue.serverTimestamp() } }, { merge: true });
+    batch.set(await ageHome(db, teenUid), { guardian: { status: 'withdrawn', deletionRequestedAt: FieldValue.serverTimestamp() } }, { merge: true });
     await batch.commit();
     await makePrivate(db, teenUid);
     const auth = typeof deps.auth === 'function' ? deps.auth() : null;

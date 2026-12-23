@@ -37,6 +37,7 @@ import { runTalk } from './liveTalk.js';
 import { sendMail, letterHtml, letterText } from './mailer.js';
 import { mountPublish } from './publish.js';
 import { mountUsernames } from './usernames.js';
+import { mountPeople } from './people.js';
 import { mountAdmin } from './admin.js';
 import { initLeases, acquire as acquireLease, hold as holdLease, leaseHealth } from './liveLeases.js';
 import { appCheckVerdict, appCheckStats, splitWsAppCheck } from './appCheck.js';
@@ -906,6 +907,7 @@ ${byline ? `<p class="by">${e(byline)}</p>` : ''}
   });
 
   mountPublish(app, { verifyIdToken, bearer, gate, clientIp, log, db: () => firestoreDb, apiKey: API_KEY, targetHost: TARGET_HOST, publicHost: PUBLIC_HOST });
+  mountPeople(app, { verifyIdToken, bearer, log, db: () => firestoreDb });
   mountUsernames(app, { verifyIdToken, bearer, log, db: () => firestoreDb });
   mountGuardian(app, { verifyIdToken, bearer, clientIp, log, db: () => firestoreDb, auth: () => getAuth(), theme: () => shareTheme() });
   mountAdmin(app, { verifyIdToken, bearer, clientIp, log, db: () => firestoreDb, auth: () => getAuth(),

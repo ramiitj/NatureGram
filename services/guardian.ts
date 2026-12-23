@@ -8,7 +8,7 @@
  * - The /api/guardian calls (server/guardian.js).
  */
 import { onAuthStateChanged } from 'firebase/auth';
-import { doc, onSnapshot, Timestamp } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, setDoc, Timestamp } from 'firebase/firestore';
 import { auth, db } from '../firebaseConfig';
 import { apiUrl } from './apiOrigin';
 import { setTeenMode } from './analytics';
@@ -29,6 +29,26 @@ export const teenStateOf = (p: Partial<UserProfileData> | null | undefined, uid:
   const teen = isTeenProfile(p);
   const status = (teen ? (p?.guardian?.status || 'none') : 'none') as GuardianStatus;
   return { teen, status, approved: teen && status === 'approved', uid, username: p?.username || '', guardianOf: Array.isArray(p?.guardianOf) ? p!.guardianOf! : [] };
+};
+
+// ---------------------------------------------------------------- the private age record
+type AgeRecord = Pick<UserProfileData, 'ageBand' | 'adultFrom' | 'guardian' | 'guardianOf'>;
+const ageDoc = (uid: string) => doc(db, 'age_records', uid);
+/** The private record over whatever the profile still carries (the same order as server/ageRecord.js). */
+export const withAge = (p: Partial<UserProfileData> | null, a: AgeRecord | null): Partial<UserProfileData> | null => {
+  if (!p && !a) return null;
+  const out: Partial<UserProfileData> = { ...(p || {}) };
+  if (a?.ageBand) { out.ageBand = a.ageBand; out.adultFrom = a.adultFrom; out.guardian = a.guardian; }
+  out.guardianOf = Array.from(new Set([...(p?.guardianOf || []), ...(a?.guardianOf || [])]));
+  return out;
+};
+/** Only the explorer themselves and the parent who said yes can read it; for anyone else, null. */
+export const getAgeRecord = async (uid: string): Promise<AgeRecord | null> => {
+  try { const s = await getDoc(ageDoc(uid)); return s.exists() ? (s.data() as AgeRecord) : null; } catch { return null; }
+};
+/** At sign-up, once. False when it couldn't be kept there: the caller then puts it on the profile, so a teen is never taken for an adult. */
+export const saveAgeBand = async (uid: string, band: { ageBand: 'teen' | 'adult'; adultFrom?: Timestamp }): Promise<boolean> => {
+  try { await setDoc(ageDoc(uid), band, { merge: true }); return true; } catch { return false; }
 };
 
 // ---------------------------------------------------------------- shared watch
@@ -63,7 +83,15 @@ const start = () => {
   onAuthStateChanged(auth, (user) => {
     unsubProfile?.(); unsubProfile = null;
     if (!user || user.isAnonymous) { publish({ ...ADULT }); return; }
-    unsubProfile = onSnapshot(doc(db, 'users', user.uid), snap => publish(teenStateOf(snap.exists() ? (snap.data() as UserProfileData) : null, user.uid)), () => {});
+    let profile: UserProfileData | null | undefined;
+    let age: AgeRecord | null | undefined;
+    // Wait for both before saying anything, so a teen isn't briefly taken for an adult
+    const both = () => { if (profile !== undefined && age !== undefined) publish(teenStateOf(withAge(profile, age), user.uid)); };
+    const offs = [
+      onSnapshot(doc(db, 'users', user.uid), s => { profile = s.exists() ? (s.data() as UserProfileData) : null; both(); }, () => {}),
+      onSnapshot(ageDoc(user.uid), s => { age = s.exists() ? (s.data() as AgeRecord) : null; both(); }, () => { age = null; both(); }),
+    ];
+    unsubProfile = () => offs.forEach(off => off());
   });
 };
 

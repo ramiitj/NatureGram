@@ -31,6 +31,7 @@
  * (deletion_requests/{uid} records progress; it holds no personal data). Logs carry a short hash of the
  * uid, never names, emails or content. Moderation records (suspended/{uid}, the admin audit log) are kept.
  */
+import { ageHome, ageRef } from './ageRecord.js';
 import crypto from 'crypto';
 import { rateLimit } from 'express-rate-limit';
 import { keepForRejoin } from './monthly.js';
@@ -291,7 +292,7 @@ export async function deleteAccountData({ db, auth, bucket, log = () => {} }, ui
         }
         const batch = db.batch();
         batch.set(c.ref, { status: 'withdrawn', parentUid: FieldValue.delete(), withdrawnAt: FieldValue.serverTimestamp(), history: FieldValue.arrayUnion({ event: 'guardian-account-deleted', at: new Date() }) }, { merge: true });
-        batch.set(db.doc(`users/${teenUid}`), { guardian: { status: 'withdrawn', withdrawnAt: FieldValue.serverTimestamp() } }, { merge: true });
+        batch.set(await ageHome(db, teenUid), { guardian: { status: 'withdrawn', withdrawnAt: FieldValue.serverTimestamp() } }, { merge: true });
         batch.set(db.collection(`users/${teenUid}/notifications`).doc(), {
           type: 'system', senderId: 'naturegram', senderName: 'NatureGram', isRead: false, timestamp: FieldValue.serverTimestamp(),
           message: 'The grown-up who said yes has closed their account, so your field page is private again. Ask a parent or guardian to say yes again to share.',
@@ -306,6 +307,7 @@ export async function deleteAccountData({ db, auth, bucket, log = () => {} }, ui
     await db.doc(`naturalist_memories/${uid}`).delete();
     done('usernames', await drain(db, db.collection('usernames').where('uid', '==', uid)));
     await db.recursiveDelete(db.doc(`users/${uid}`));
+    await ageRef(db, uid).delete();
     done('profile', 1);
 
     // 10. The sign-in account, last
