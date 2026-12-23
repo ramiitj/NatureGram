@@ -20,6 +20,7 @@ import {
   speciesPage, speciesIndexPage, naturalistPage, naturalistsIndexPage, explorerPage, aboutPage, unavailablePage,
   shellHead, injectShell, postFallbackBody,
 } from './seoPages.js';
+import { ageRef, withAge } from './ageRecord.js';
 import { INDEXNOW_KEY } from './indexNow.js';
 import { injectFirstTiles } from './media.js';
 
@@ -35,7 +36,7 @@ const PUBLIC_PAGE_CACHE = 'public, max-age=300, stale-while-revalidate=3600';
 export const NOINDEX_ROUTE = /^\/(?:admin|messages|review|lens|drafts|auth\/action|guardian|welcome|journal|profile)(?:\/|$)/;
 const POST_FIELDS = ['userId', 'labels', 'tags', 'aiFlags', 'showLocation', 'locationArea', 'timestamp', 'observedAt', 'imageUrl', 'thumbnailUrl', 'thumbSmallUrl',
   'mediaType', 'title', 'caption', 'behavior', 'aiInsight', 'reportStatus', 'moderation', 'communityVerified', 'isPublic', 'items', 'aiIdentifications'];
-const PROFILE_FIELDS = ['username', 'isAnonymous', 'ageBand', 'profilePrivate', 'bio'];
+const PROFILE_FIELDS = ['username', 'isAnonymous', 'ageBand', 'adultFrom', 'profilePrivate', 'bio'];
 
 const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what} timed out`)), ms).unref?.())]);
 
@@ -52,8 +53,11 @@ async function loadProfiles(db, uids) {
   for (let i = 0; i < ids.length; i += 100) {
     const chunk = ids.slice(i, i + 100);
     try {
-      const snaps = await withTimeout(db.getAll(...chunk.map(u => db.doc(`users/${u}`)), { fieldMask: PROFILE_FIELDS }), 10_000, 'profiles');
-      snaps.forEach((s, j) => out.set(chunk[j], s.exists ? s.data() : null));
+      const [snaps, ages] = await withTimeout(Promise.all([
+        db.getAll(...chunk.map(u => db.doc(`users/${u}`)), { fieldMask: PROFILE_FIELDS }),
+        db.getAll(...chunk.map(u => ageRef(db, u)), { fieldMask: ['ageBand', 'adultFrom'] }),
+      ]), 10_000, 'profiles');
+      snaps.forEach((s, j) => out.set(chunk[j], withAge(s.exists ? s.data() : null, ages[j].exists ? ages[j].data() : null)));
     } catch { /* left out: their sightings are skipped rather than guessed about */ }
   }
   return out;
@@ -165,8 +169,8 @@ export function mountSeo(app, deps) {
       const matches = snap.docs.filter(d => String(d.data().username || '').toLowerCase() === key);
       let out = { status: 'missing' };
       // Exactly one public profile, or nothing: an ambiguous name never shows anyone's sightings
-      if (matches.length === 1 && publicExplorer(matches[0].data())) {
-        const profile = matches[0].data();
+      const profile = matches.length === 1 ? withAge(matches[0].data(), (await withTimeout(ageRef(db, matches[0].id).get(), 6000, 'explorer')).data() || null) : null;
+      if (profile && publicExplorer(profile)) {
         const ps = await withTimeout(db.collection('ecosystem_feed').where('userId', '==', matches[0].id).orderBy('timestamp', 'desc').limit(120).select(...POST_FIELDS).get(), 8000, 'explorer posts');
         const list = ps.docs.map(d => publicPost(d.id, d.data(), profile)).filter(Boolean);
         if (list.length) out = { status: 'ok', username: publicExplorer(profile), bio: clip(redactContacts(profile.bio || ''), 300), posts: list };

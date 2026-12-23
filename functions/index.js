@@ -21,7 +21,7 @@ import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue, FieldPath } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { statsFromPosts, affectsStats, recomputeUserStats } from './userStats.js';
-import { pushDecision } from './notifyPolicy.js';
+import { pushDecision, withAge } from './notifyPolicy.js';
 
 initializeApp();
 const db = getFirestore();
@@ -32,10 +32,10 @@ export const sendActivityPush = onDocumentCreated({ document: 'users/{uid}/notif
   const n = event.data?.data();
   if (!n) return;
   const { uid } = event.params;
-  const [pushDoc, profileDoc] = await Promise.all([db.doc(`users/${uid}/private/push`).get(), db.doc(`users/${uid}`).get()]);
+  const [pushDoc, profileDoc, ageDoc] = await Promise.all([db.doc(`users/${uid}/private/push`).get(), db.doc(`users/${uid}`).get(), db.doc(`age_records/${uid}`).get()]);
   const tokens = (pushDoc.exists && pushDoc.data().tokens) || [];
   if (!tokens.length) return;
-  const decision = pushDecision(n, profileDoc.exists ? profileDoc.data() : null);
+  const decision = pushDecision(n, withAge(profileDoc.exists ? profileDoc.data() : null, ageDoc.exists ? ageDoc.data() : null));
   if (!decision.send) return;
 
   const { title, body, tag, url } = decision;
@@ -637,7 +637,7 @@ export const reconcileCounters = onSchedule({ schedule: '17 3 * * *', timeZone: 
 });
 
 // ---------------------------------------------------------------------------------------------
-// Teen mode: on the first day of the month a teenage explorer turns 18 (users.adultFrom) they
+// Teen mode: on the first day of the month a teenage explorer turns 18 (adultFrom) they
 // become an adult: ageBand 'adult', adultFrom and guardian removed, and they leave their parent's
 // guardianOf list. The server also does this lazily whenever it reads a band (server/guardian.js);
 // this nightly pass catches explorers who haven't been back. adultFrom exists only on teen
@@ -645,17 +645,24 @@ export const reconcileCounters = onSchedule({ schedule: '17 3 * * *', timeZone: 
 // ---------------------------------------------------------------------------------------------
 export const graduateTeens = onSchedule({ schedule: '41 2 * * *', timeZone: 'UTC', region: 'asia-east1', timeoutSeconds: 300, memory: '256MiB' }, async () => {
   const now = new Date();
-  const snap = await db.collection('users').where('adultFrom', '<=', now).limit(400).get();
+  // The private record, and profiles whose details haven't been moved there yet (server/ageRecord.js)
+  const snaps = await Promise.all(['age_records', 'users'].map(c => db.collection(c).where('adultFrom', '<=', now).limit(400).get()));
+  const due = snaps.flatMap(s => s.docs);
   let graduated = 0;
-  for (const d of snap.docs) {
+  for (const d of due) {
     const u = d.data();
     if (u.ageBand !== 'teen') continue;
+    // A leftover on the profile doesn't count once the private record exists
+    if (d.ref.parent.id === 'users' && (await db.doc(`age_records/${d.id}`).get()).data()?.ageBand) continue;
     const parentUid = u.guardian?.parentUid || null;
     const batch = db.batch();
     batch.set(d.ref, { ageBand: 'adult', adultFrom: FieldValue.delete(), guardian: FieldValue.delete(), graduatedAt: FieldValue.serverTimestamp() }, { merge: true });
-    if (parentUid) batch.set(db.doc(`users/${parentUid}`), { guardianOf: FieldValue.arrayRemove(d.id) }, { merge: true });
+    if (parentUid) {
+      const lists = await Promise.all(['age_records', 'users'].map(c => db.doc(`${c}/${parentUid}`).get()));
+      lists.filter(s => s.exists && Array.isArray(s.data().guardianOf)).forEach(s => batch.update(s.ref, { guardianOf: FieldValue.arrayRemove(d.id) }));
+    }
     batch.set(db.doc(`guardian_consents/${d.id}`), { status: 'graduated', graduatedAt: FieldValue.serverTimestamp(), history: FieldValue.arrayUnion({ event: 'graduated', at: now }) }, { merge: true });
     await batch.commit().then(() => { graduated++; }).catch((e) => console.warn('graduate skipped', d.id, e.message));
   }
-  console.log('graduateTeens', JSON.stringify({ scanned: snap.size, graduated }));
+  console.log('graduateTeens', JSON.stringify({ scanned: due.length, graduated }));
 });

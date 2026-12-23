@@ -69,6 +69,22 @@ service cloud.firestore {
       );
     }
 
+    // The field-note count moves by one, only together with the note itself (one batch): written by the
+    // caller, or removed by whoever may remove it. lastCommentId says which note.
+    function commentCounterStep(postPath) {
+      let before = existing().get('commentCount', 0);
+      let after = incoming().get('commentCount', 0);
+      return after is int && after >= 0 && incoming().lastCommentId is string && incoming().lastCommentId.size() <= 128 && (
+        (after == before + 1
+          && existsAfter(/databases/$(database)/documents/ecosystem_feed/$(postPath)/comments/$(incoming().lastCommentId))
+          && !exists(/databases/$(database)/documents/ecosystem_feed/$(postPath)/comments/$(incoming().lastCommentId)))
+        ||
+        (after == before - 1
+          && !existsAfter(/databases/$(database)/documents/ecosystem_feed/$(postPath)/comments/$(incoming().lastCommentId))
+          && exists(/databases/$(database)/documents/ecosystem_feed/$(postPath)/comments/$(incoming().lastCommentId)))
+      );
+    }
+
     // What an author may edit on their own sighting after publishing (words, not media or the guide's words)
     function authorTextKeys() {
       return ['caption', 'title', 'description', 'tags', 'labels', 'behavior', 'ethologicalDescriptors',
@@ -93,17 +109,24 @@ service cloud.firestore {
       return !('ageConfirmed' in incoming()) || incoming().ageConfirmed == true;
     }
     // ------------------------------------------------------------- teen mode
-    // ageBand 'teen' (13 to 17) until adultFrom passes; profiles without ageBand are adults.
+    // ageBand 'teen' (13 to 17) until adultFrom passes; explorers without ageBand are adults.
+    // The band and a parent's consent are private: age_records/{uid}. Accounts whose details haven't been
+    // moved there yet (scripts/move-private-details.mjs) still have them on the profile, which then counts.
     // The guardian fields are written by the server only (server/guardian.js).
     function profileOf(uid) {
       return exists(/databases/$(database)/documents/users/$(uid)) ? get(/databases/$(database)/documents/users/$(uid)).data : {};
+    }
+    function ageOf(uid) {
+      return exists(/databases/$(database)/documents/age_records/$(uid))
+        && 'ageBand' in get(/databases/$(database)/documents/age_records/$(uid)).data
+        ? get(/databases/$(database)/documents/age_records/$(uid)).data : profileOf(uid);
     }
     function isTeenProfile(p) {
       return p.get('ageBand', 'adult') == 'teen'
         && !(p.get('adultFrom', null) is timestamp && request.time >= p.get('adultFrom', null));
     }
     function teenApproved(p) { return p.get('guardian', {}).get('status', '') == 'approved'; }
-    function isTeenUid(uid) { return isTeenProfile(profileOf(uid)); }
+    function isTeenUid(uid) { return isTeenProfile(ageOf(uid)); }
     // Someone the server knows as a teen can't come back as an adult by recreating their profile
     function knownTeen(uid) {
       return exists(/databases/$(database)/documents/guardian_consents/$(uid))
@@ -131,10 +154,16 @@ service cloud.firestore {
       return !isTeenUid(request.auth.uid)
         || (incoming().get('showLocation', false) != true && incoming().get('locationArea', '') == '');
     }
+    // The same as ageOf with one lookup fewer (a request may make ten): someone without a profile gets no letters
+    function correspondent(uid) {
+      return exists(/databases/$(database)/documents/age_records/$(uid))
+        && 'ageBand' in get(/databases/$(database)/documents/age_records/$(uid)).data
+        ? get(/databases/$(database)/documents/age_records/$(uid)).data : get(/databases/$(database)/documents/users/$(uid)).data;
+    }
     // Letters with a teen: only between explorers who follow each other, once a parent has said yes
     function lettersBetweenOk(a, b) {
-      let pa = profileOf(a);
-      let pb = profileOf(b);
+      let pa = correspondent(a);
+      let pb = correspondent(b);
       return (!isTeenProfile(pa) && !isTeenProfile(pb))
         || ((!isTeenProfile(pa) || teenApproved(pa)) && (!isTeenProfile(pb) || teenApproved(pb))
             && exists(/databases/$(database)/documents/users/$(a)/following/$(b))
@@ -143,7 +172,7 @@ service cloud.firestore {
 
     // A teen writes in public (field notes, identifications, letters) only once a parent has said yes
     function teenMayTalk() {
-      let p = profileOf(request.auth.uid);
+      let p = ageOf(request.auth.uid);
       return !isTeenProfile(p) || teenApproved(p);
     }
     // Push notification switches (functions/index.js reads them). Teens always keep quiet hours.
@@ -152,7 +181,7 @@ service cloud.firestore {
         || (incoming().notifyPrefs is map
             && incoming().notifyPrefs.keys().hasOnly(['marvels', 'notes', 'follows', 'identifications', 'letters', 'quietHours'])
             && incoming().notifyPrefs.values().hasOnly([true, false])
-            && (!isTeenProfile(incoming()) || incoming().notifyPrefs.get('quietHours', true) == true));
+            && ((!isTeenProfile(incoming()) && !isTeenUid(request.auth.uid)) || incoming().notifyPrefs.get('quietHours', true) == true));
     }
 
     // Changing the picture takes the sighting out of the feed until the server checks it again.
@@ -187,7 +216,8 @@ service cloud.firestore {
                       && get(/databases/$(database)/documents/usernames/$(incoming().username.lower())).data.uid == uid)));
       }
       allow get: if signedIn();
-      allow list: if isAdmin() || (signedIn() && request.query.limit <= 50);
+      // Explorers are found through the server (/api/explorers), so profiles can't be collected wholesale
+      allow list: if isAdmin();
       allow create: if isOwner(userId)
         && incoming().uid == userId
         && !incoming().keys().hasAny(['admin', 'role', 'verified', 'followersCount', 'followingCount'])
@@ -262,6 +292,30 @@ service cloud.firestore {
       }
     }
 
+    // ------------------------------------------------- age and consent (private)
+    // Read by the explorer and the parent who said yes. The explorer sets their own band once, at sign-up;
+    // everything after that (consent, growing up) is the server's. Nobody can delete it from an app.
+    match /age_records/{uid} {
+      function bandOnly() {
+        return incoming().ageBand in ['teen', 'adult'] && ageBandValid(incoming())
+          && (incoming().ageBand == 'teen' || !knownTeen(uid))
+          && !('ageBand' in profileOf(uid));
+      }
+      allow get: if isOwner(uid) || isAdmin()
+        || (isMember() && resource != null && resource.data.get('guardian', {}).get('parentUid', '') == request.auth.uid);
+      allow create: if isOwner(uid) && incoming().keys().hasOnly(['ageBand', 'adultFrom']) && bandOnly();
+      // A parent's record may exist (guardianOf) before their own band does
+      allow update: if isOwner(uid) && !('ageBand' in existing()) && !('adultFrom' in existing())
+        && changedKeys().hasOnly(['ageBand', 'adultFrom']) && bandOnly();
+      allow list, delete: if false;
+    }
+
+    // Says which rules are live: scripts/move-private-details.mjs asks before it moves anything
+    match /rules_check/{name} {
+      allow get: if name == 'private-ages';
+      allow list, write: if false;
+    }
+
     // ------------------------------------------------- themes (public, admin-managed)
     match /themes/{themeId} {
       allow read: if true;
@@ -295,7 +349,7 @@ service cloud.firestore {
             ))
         || (signedIn() && changedKeys().hasOnly(['likes']) && ownLikeToggle())
         || (signedIn() && changedKeys().hasOnly(['likeCount']) && likeCounterStep(postId))
-        || (signedIn() && changedKeys().hasOnly(['commentCount']) && stepOne('commentCount'))
+        || (isMember() && changedKeys().hasOnly(['commentCount', 'lastCommentId']) && commentCounterStep(postId))
         || (isMember() && changedKeys().hasOnly(['reportStatus', 'reportCount']) && reportStep(postId));
 
       // One like document per explorer (id = uid); readable for "liked by" lists
@@ -386,7 +440,7 @@ service cloud.firestore {
         || (isOwner(existing().userId) && changedKeys().hasOnly(['caption', 'title', 'description', 'tags', 'labels', 'behavior', 'ethologicalDescriptors', 'locationArea', 'userName', 'userAvatar', 'searchTokens']) && searchTokensOk() && teenPlaceOk())
         || (signedIn() && changedKeys().hasOnly(['likes']) && ownLikeToggle())
         || (signedIn() && changedKeys().hasOnly(['likeCount']) && likeCounterStep(postId))
-        || (signedIn() && changedKeys().hasOnly(['commentCount']) && stepOne('commentCount'));
+        || (isMember() && changedKeys().hasOnly(['commentCount', 'lastCommentId']) && commentCounterStep(postId));
       allow delete: if isOwner(existing().userId) || isAdmin();
     }
 
@@ -396,7 +450,7 @@ service cloud.firestore {
     // Admins never read letters here; reported conversations are read through the admin API only.
     match /conversations/{cid} {
       allow read: if isParticipant(existing());
-      allow create: if isMember() && lettersOn() && teenMayTalk()
+      allow create: if isMember() && lettersOn()
         && incoming().participants is list && incoming().participants.size() == 2
         && request.auth.uid in incoming().participants
         && incoming().participants[0] < incoming().participants[1]
@@ -408,7 +462,7 @@ service cloud.firestore {
 
       match /messages/{mid} {
         allow read: if isParticipant(get(/databases/$(database)/documents/conversations/$(cid)).data);
-        allow create: if isMember() && lettersOn() && teenMayTalk()
+        allow create: if isMember() && lettersOn()
           && isParticipant(get(/databases/$(database)/documents/conversations/$(cid)).data)
           && incoming().senderId == request.auth.uid
           && isStr(incoming().text, 2000)
@@ -470,8 +524,10 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------- media variants (written by Cloud Functions)
+    // Looked up one clip at a time, by its path; never listed (the list would include private clips)
     match /media_variants/{variantId} {
-      allow read: if true;
+      allow get: if true;
+      allow list: if false;
       allow write: if false;
     }
 

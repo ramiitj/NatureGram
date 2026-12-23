@@ -9,6 +9,7 @@ let pass = 0, fail = 0;
 const t = async (name, p) => { try { await p; pass++; console.log('ok  ', name); } catch (e) { fail++; console.log('FAIL', name, e.message.slice(0, 200)); } };
 await env.withSecurityRulesDisabled(async (c) => {
   const db = c.firestore();
+  for (const u of ['alice', 'bob']) await setDoc(doc(db, `users/${u}`), { uid: u, username: u });
   await setDoc(doc(db, 'ecosystem_feed/p1'), { userId: 'alice', isPublic: false, caption: 'hi', imageUrl: 'a', moderation: { status: 'held' }, likes: [], likeCount: 0, commentCount: 0, reports: [], reportStatus: 'safe' });
   await setDoc(doc(db, 'feed_thumbnails/p2'), { userId: 'alice', id: 'p2', isPublic: true, thumbnailUrl: 'x', caption: 'c' });
   await setDoc(doc(db, 'conversations/alice_bob'), { participants: ['alice', 'bob'] });

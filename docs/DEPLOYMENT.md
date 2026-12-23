@@ -124,6 +124,12 @@ Firestore → TTL: add policies on field `expireAt` for collection groups `ai_us
 - Posters and blur-up previews for older sightings: deploy the functions (`firebase deploy --only functions`) and the indexes (`firebase deploy --only firestore:indexes`, for `mediaPaths`), then in the admin console → Data explorer → Exports and maintenance, tap **Give every video a poster**. It calls the `backfillPosters` function a few sightings at a time, fills stills (`thumbnailUrl`, `thumbSmallUrl`, `posterUrl`), previews (`lqip`, `tint`), sizes (`w`, `h`, `aspect`), `soundOnly` and `mediaPaths`, never overwriting a filled field, and resumes where it stopped if interrupted. New clips get all of this from `transcodeMedia` on upload.
 - Older posts have no `moderation` field. They stay as they are; when an explorer moves one from the journal to the feed, the server checks its picture first.
 
+- Private details: moves exact coordinates left on older sightings into each explorer's private notes, and age and consent details from profiles into `age_records`. Order: app, then rules (straight after: until then a parent who has just approved doesn't see their controls), then functions, then the script. It prints counts only, deletes nothing without writing it to its private place in the same step, and won't move ages until the new rules are live.
+```bash
+node scripts/move-private-details.mjs            # dry run
+node scripts/move-private-details.mjs --apply
+```
+
 ### What changes for explorers
 - Monthly allowance for everyone, no exceptions: 3 talks of 2 minutes, 12 namings, 4 shares (admin-settable), starting again on the 1st, India time. The Lens sheet shows what is left.
 - A capture with a person, face, number plate or screen, or without a living subject, is held back with a message saying how to fix it; the explorer can ask for a review instead.
@@ -131,7 +137,7 @@ Firestore → TTL: add policies on field `expireAt` for collection groups `ai_us
 - Letters are private; the admin can read a conversation only after a participant reports it.
 
 ### Rollback
-Redeploy the previous Cloud Run revision **and** the previous rules (`git show <sha>:firestore.rules`, `storage.rules`) together. Settings and logs written by this release are left in place and do no harm.
+Redeploy the previous Cloud Run revision **and** the previous rules (`git show <sha>:firestore.rules`, `storage.rules`) together. Settings and logs written by this release are left in place and do no harm. **After `move-private-details.mjs --apply` has run, do not go back to a release without `age_records`:** it would look for ages on the profile and take teens for adults.
 
 ### Tests
 ```bash

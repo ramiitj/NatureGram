@@ -14,6 +14,7 @@ import { SpecimenPlate, PlateStamp, PlateData } from './SpecimenPlate';
 import Glyph from './Glyph';
 import ReportSheet from './ReportSheet';
 import { useBackToClose } from '../services/overlayStack';
+import { watchTeen } from '../services/guardian';
 import { getConsent, setConsent, getAdsConsent, setAdsConsent, isTeenMode } from '../services/analytics';
 import { db } from '../firebaseConfig';
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
@@ -457,6 +458,8 @@ const ThisMonth: React.FC = () => {
 const UserProfile: React.FC<UserProfileProps> = ({ userId, currentUserId, isAnonymous, onBack, onSignOut, onViewJournal, onAdminConsole, onOpenPost, onViewProfile, onRequireAccount, onMessage, onRetakeTour, onAbout, onLogIn }) => {
   const [profile, setProfile] = useState<UserProfileData | null>(null);
   const [posts, setPosts] = useState<CommunityPost[]>([]);
+  const [inCare, setInCare] = useState<string[]>([]);
+  useEffect(() => watchTeen(s => setInCare(s.uid && s.uid === currentUserId ? s.guardianOf : [])), [currentUserId]);
   const [isLoading, setIsLoading] = useState(true);
   const [tab, setTab] = useState<Tab>('posts');
   const [confirmUnfollow, setConfirmUnfollow] = useState(false);
@@ -912,7 +915,7 @@ const UserProfile: React.FC<UserProfileProps> = ({ userId, currentUserId, isAnon
 
             <p className="ng-label px-3 pt-5 pb-1">Your data</p>
             <button onClick={downloadData} className="ng-menu-item min-h-[52px]"><Glyph name="download" size={20} className="text-stone-500" />Download my data</button>
-            {!!profile?.guardianOf?.length && currentUserId && <GuardianCare uids={profile.guardianOf} me={currentUserId} onToast={showToast} />}
+            {!!inCare.length && currentUserId && <GuardianCare uids={inCare} me={currentUserId} onToast={showToast} />}
 
             <p className="ng-label px-3 pt-5 pb-1">Help</p>
             {onRetakeTour && (

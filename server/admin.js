@@ -19,6 +19,7 @@ import { THINKING_LEVELS } from './gemini.js';
 import { AI_POLICY_VERSION } from './aiGovernance.js';
 import { thumbnailOf } from './publish.js';
 import { teenPolicy, profileWithBand } from './guardian.js';
+import { readProfile } from './ageRecord.js';
 import { searchTokensFor, sameTokens } from './searchTokens.js';
 import { exportable, namesOf, occurrenceRow, csvHeader, csvLine, metaXml, emlXml, zip } from './dwc.js';
 
@@ -547,7 +548,7 @@ export function mountAdmin(app, deps) {
     const uid = req.params.uid; if (!ID_RE.test(uid)) throw new Error('Bad account');
     const d = db();
     const [authUser, profile, usage, susp, logs, posts] = await Promise.all([
-      deps.auth().getUser(uid).catch(() => null), d.doc(`users/${uid}`).get(), d.doc(`ai_month/${uid}_${monthOf()}`).get(),
+      deps.auth().getUser(uid).catch(() => null), readProfile(d, uid).catch(() => null), d.doc(`ai_month/${uid}_${monthOf()}`).get(),
       d.doc(`suspended/${uid}`).get(), d.collection('ai_log').where('uid', '==', uid).orderBy('at', 'desc').limit(50).get(),
       d.collection('ecosystem_feed').where('userId', '==', uid).orderBy('timestamp', 'desc').limit(30).get(),
     ]);
@@ -558,7 +559,7 @@ export function mountAdmin(app, deps) {
         created: authUser.metadata.creationTime, lastSignIn: authUser.metadata.lastSignInTime,
         mfa: (authUser.multiFactor?.enrolledFactors || []).length > 0, claims: authUser.customClaims || {},
       } : null,
-      profile: profile.exists ? plain(profile.data()) : null,
+      profile: profile ? plain(profile) : null,
       usageMonth: usage.exists ? plain(usage.data()) : {},
       suspended: susp.exists ? plain(susp.data()) : null,
       aiLog: logs.docs.map(docOut), posts: posts.docs.map(docOut),
